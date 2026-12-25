@@ -50,6 +50,20 @@ return [
             'report' => false,
         ],
 
+        'silo_public' => [
+            'driver' => 's3',
+            'key' => env('SILO_KEY', env('AWS_ACCESS_KEY_ID')),
+            'secret' => env('SILO_SECRET', env('AWS_SECRET_ACCESS_KEY')),
+            'region' => env('SILO_REGION', env('AWS_DEFAULT_REGION', 'us-east-1')),
+            'bucket' => env('SILO_BUCKET', env('AWS_BUCKET')),
+            'url' => env('SILO_URL', env('AWS_URL')),
+            'endpoint' => env('SILO_URL', env('AWS_ENDPOINT')),
+            'use_path_style_endpoint' => env('SILO_USE_PATH_STYLE_ENDPOINT', true),
+            'visibility' => 'private',
+            'throw' => true,
+            'report' => false,
+        ],
+
     ],
 
     'links' => [

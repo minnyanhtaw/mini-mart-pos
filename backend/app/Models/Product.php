@@ -40,8 +40,22 @@ class Product extends Model
         $disk = Storage::disk(config('filesystems.default'));
         $config = config('filesystems.disks.'.config('filesystems.default'));
 
+        if (config('filesystems.default') === 'silo' && ($config['driver'] ?? null) === 's3') {
+            try {
+                return Storage::disk('silo_public')->temporaryUrl($this->image_path, now()->addHours(24));
+            } catch (\Throwable) {
+            }
+        }
+
         if (! empty($config['url'])) {
-            return rtrim($config['url'], '/').'/'.ltrim($this->image_path, '/');
+            $url = rtrim($config['url'], '/');
+            $bucket = $config['bucket'] ?? null;
+
+            if (($config['driver'] ?? null) === 's3' && $bucket && ! str_contains($url, '/'.$bucket)) {
+                $url .= '/'.$bucket;
+            }
+
+            return $url.'/'.ltrim($this->image_path, '/');
         }
 
         if (config('filesystems.default') === 'silo') {
