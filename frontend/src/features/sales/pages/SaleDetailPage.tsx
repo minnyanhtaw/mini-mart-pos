@@ -1,0 +1,109 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { Printer } from 'lucide-react'
+import { api } from '@/lib/api'
+import { Button } from '@/components/ui/button'
+import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
+import { PageHeader } from '@/components/common/PageHeader'
+import { paymentMethodLabel, type Sale } from '../hooks/useSales'
+
+const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
+
+type ReceiptSettings = {
+  shop_name?: string | null
+  phone?: string | null
+  address?: string | null
+  currency?: string | null
+  receipt_footer?: string | null
+}
+
+export function SaleDetailPage() {
+  const { id } = useParams()
+  const [sale, setSale] = useState<Sale | null>(null)
+  const [shop, setShop] = useState<ReceiptSettings>({})
+
+  useEffect(() => {
+    api.get(`/sales/${id}`).then((r) => setSale(r.data)).catch(() => undefined)
+    api.get('/settings/receipt').then((r) => setShop(r.data.data || {})).catch(() => undefined)
+  }, [id])
+
+  if (!sale) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
+
+  const method = sale.payments?.[0]?.method
+
+  return (
+    <div className="space-y-5">
+      <div className="print:hidden space-y-5">
+        <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းအားများ', to: '/sales' }, { label: sale.invoice_no }]} />
+        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<Button onClick={() => window.print()}><Printer className="mr-1 size-4" />ပုံနှိပ်မည်</Button>} />
+      </div>
+
+      <div className="flex justify-center">
+        <div className="voucher w-[80mm] bg-white p-[3mm] text-[11px] leading-snug text-black shadow-sm" style={{ fontFamily: '"Pyidaungsu", ui-monospace, monospace' }}>
+          <div className="text-center">
+            <p className="text-sm font-bold">{shop.shop_name || 'မီနီမတ်'}</p>
+            {shop.address && <p className="break-words">{shop.address}</p>}
+            {shop.phone && <p>{shop.phone}</p>}
+          </div>
+
+          <div className="my-2 border-t border-dashed border-black" />
+
+          <div className="space-y-0.5">
+            <div className="flex justify-between gap-2"><span>ဘောက်ချာ</span><span className="font-medium">{sale.invoice_no}</span></div>
+            <div className="flex justify-between gap-2"><span>အချိန်</span><span className="text-end">{new Date(sale.created_at).toLocaleString()}</span></div>
+            <div className="flex justify-between gap-2"><span>ရောင်းသူ</span><span className="text-end">{sale.user?.name ?? '-'}</span></div>
+          </div>
+
+          <div className="my-2 border-t border-dashed border-black" />
+
+          <table className="w-full table-fixed">
+            <thead>
+              <tr className="border-b border-dashed border-black text-start">
+                <th className="pb-1 text-start font-semibold">ပစ္စည်း</th>
+                <th className="w-10 pb-1 text-end font-semibold">အရေ</th>
+                <th className="w-20 pb-1 text-end font-semibold">တန်ဖိုး</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(sale.items || []).map((item) => (
+                <tr key={item.id} className="align-top">
+                  <td className="py-1 pe-1 break-words">
+                    <div>{item.product?.name ?? 'ပစ္စည်း'}{item.unit?.name ? ` (${item.unit.name})` : ''}</div>
+                    <div className="text-[10px]">{Number(item.unit_price).toLocaleString()} × {Number(item.quantity).toLocaleString()}</div>
+                  </td>
+                  <td className="py-1 text-end">{Number(item.quantity).toLocaleString()}</td>
+                  <td className="py-1 text-end">{Number(item.line_total).toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <div className="my-2 border-t border-dashed border-black" />
+
+          <div className="space-y-0.5">
+            <div className="flex justify-between"><span>စုစုပေါင်း</span><span>{money(sale.subtotal)}</span></div>
+            {Number(sale.discount_amount) > 0 && <div className="flex justify-between"><span>လျှော့ဈေး</span><span>-{money(sale.discount_amount)}</span></div>}
+            {Number(sale.tax_amount) > 0 && <div className="flex justify-between"><span>အခွန်</span><span>{money(sale.tax_amount)}</span></div>}
+            <div className="flex justify-between border-t border-dashed border-black pt-1 text-xs font-bold"><span>ပေးရငွေ</span><span>{money(sale.grand_total)}</span></div>
+            <div className="flex justify-between"><span>ပေးထားငွေ</span><span>{money(sale.paid_amount)}</span></div>
+            <div className="flex justify-between"><span>ကျန်ငွေ</span><span>{money(sale.due_amount)}</span></div>
+            <div className="flex justify-between"><span>ပြန်ငွေ</span><span>{money(sale.change_amount)}</span></div>
+          </div>
+
+          <div className="my-2 border-t border-dashed border-black" />
+
+          <div className="text-center text-[10px] space-y-1">
+            <p>ငွေပေးချေနည်း：{method ? paymentMethodLabel(method) : 'ငွေသား'}</p>
+            {sale.note && <p className="break-words">မှတ်ချက်：{sale.note}</p>}
+            {shop.receipt_footer && <p className="break-words">{shop.receipt_footer}</p>}
+            <p>ကျေးဇူးတင်ပါသည်</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="print:hidden">
+        <Button variant="outline" asChild><Link to="/sales">ရောင်းအားများသို့ ပြန်သွားမည်</Link></Button>
+      </div>
+    </div>
+  )
+}

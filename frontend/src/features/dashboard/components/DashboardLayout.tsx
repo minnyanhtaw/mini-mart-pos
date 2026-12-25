@@ -1,0 +1,52 @@
+import { useEffect, useState } from 'react'
+import { Outlet, useNavigate } from 'react-router-dom'
+import { Menu } from 'lucide-react'
+import { Sidebar } from './Sidebar'
+import { clearSession } from '@/lib/auth'
+import { api } from '@/lib/api'
+
+export function DashboardLayout() {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+
+  useEffect(() => {
+    const onResize = () => { if (window.innerWidth >= 1024) setOpen(false) }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const onLogout = async () => {
+    if (!confirm('အကောင့်မှ ထွက်မလား?')) return
+    try { await api.post('/logout') } catch {}
+    clearSession()
+    navigate('/login')
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Sidebar
+        open={open}
+        collapsed={collapsed}
+        onClose={() => setOpen(false)}
+        onToggleCollapse={() => setCollapsed((v) => !v)}
+        onLogout={onLogout}
+      />
+      {!open && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-label="Open navigation menu"
+          className="fixed start-4 top-4 z-40 bg-card border border-border p-2 text-foreground shadow-sm lg:hidden"
+        >
+          <Menu className="size-5" />
+        </button>
+      )}
+      <div className={`flex min-h-screen flex-col transition-[padding] duration-200 ${collapsed ? 'lg:ps-[4.5rem]' : 'lg:ps-64'}`}>
+        <main className="flex-1 p-4 pt-16 md:p-6 lg:pt-6">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  )
+}
