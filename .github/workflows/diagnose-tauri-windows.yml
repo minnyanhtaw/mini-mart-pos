@@ -1,78 +1,64 @@
-name: Diagnose Tauri Windows UI
+name: Diagnose Tauri Windows
 
 on:
   push:
     branches: [tauri/windows-ci]
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: Release tag to diagnose
-        required: true
-        default: tauri-win-ci-51940747758
 
 jobs:
-  diagnose:
+  build-diagnostic:
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Download and install packaged NSIS app
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Rust tests
+        run: cargo test --manifest-path frontend/src-tauri/Cargo.toml
+      - name: Frontend checks and build
+        working-directory: frontend
+        run: npx tsc -b && npm run lint && npm run build
+      - name: Build Windows diagnostic installers
+        working-directory: frontend
+        run: npm run build:tauri:diagnostic -- --bundles nsis,msi
+      - name: Locate and validate diagnostic installers
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: frontend
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = '${{ inputs.release_tag }}'
-          if (-not $tag) { $tag = 'tauri-win-ci-51940747758' }
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'tauri-diagnostics' }
-          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/tags/$tag" -Headers ($headers + @{ Accept = 'application/vnd.github+json' })
-          $asset = $release.assets | Where-Object { $_.name -eq 'Mini.Mart.POS_0.1.0_x64-setup.exe' } | Select-Object -First 1
-          if (-not $asset) { throw 'NSIS asset not found in release' }
-          $installer = Join-Path $env:TEMP 'diagnose-setup.exe'
-          Invoke-WebRequest -Uri $asset.url -Headers ($headers + @{ Accept = 'application/octet-stream' }) -OutFile $installer
-          $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dir") -Wait -PassThru
-          Write-Host "Installer exit: $($proc.ExitCode), dir: $dir"
-          Get-ChildItem $dir | Select-Object -ExpandProperty Name
-      - name: Install playwright-core
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $dir = Join-Path $env:TEMP 'tauri-ui-diag'
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          npm install --prefix $dir playwright-core
-      - name: Launch packaged app and capture login-to-dashboard diagnostics
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $argsValue = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9222 --remote-allow-origins=*'
-          foreach ($root in @('HKCU:', 'HKLM:')) {
-            $regPath = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
-            New-Item -Path $regPath -Force | Out-Null
-            New-ItemProperty -Path $regPath -Name 'mini-mart-pos.exe' -Value $argsValue -PropertyType String -Force | Out-Null
+          $bundleDir = Join-Path (Resolve-Path 'src-tauri/target/release/bundle').Path
+          Write-Host "Bundle directory: $bundleDir"
+
+          $exe = Get-ChildItem -Path $bundleDir -Filter 'Mini.Mart.POS.Diagnostic_*_x64-setup.exe' -Recurse | Select-Object -First 1
+          $msi = Get-ChildItem -Path $bundleDir -Filter 'Mini.Mart.POS.Diagnostic_*_x64_en-US.msi' -Recurse | Select-Object -First 1
+
+          if (-not $exe) {
+            throw "Diagnostic NSIS installer not found in $bundleDir"
           }
-          $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
-          $exe = Join-Path $dir 'mini-mart-pos.exe'
-          $app = Start-Process -FilePath $exe -PassThru
-          Start-Sleep -Seconds 8
-          try {
-            $cdp = Invoke-RestMethod -Uri 'http://127.0.0.1:9222/json/version' -TimeoutSec 5
-            Write-Host "CDP version: $($cdp.Browser)"
-          } catch {
-            Write-Host "CDP endpoint not reachable: $($_.Exception.Message)"
-            Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Select-Object -First 3 Id, Path
+          if (-not $msi) {
+            throw "Diagnostic MSI installer not found in $bundleDir"
           }
-          Write-Host "Launched PID $($app.Id)"
-          try {
-            $nodeDir = Join-Path $env:TEMP 'tauri-ui-diag'
-            Copy-Item './scripts/diagnose-tauri-windows-ui.mjs' (Join-Path $nodeDir 'diagnose.mjs') -Force
-            $env:SCREENSHOT_PATH = Join-Path $env:TEMP 'diagnose-after-login.png'
-            Push-Location $nodeDir
-            try { node ./diagnose.mjs } finally { Pop-Location }
-          } finally {
-            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
-          }
+
+          Write-Host "Diagnostic EXE: $($exe.FullName)"
+          Write-Host "Diagnostic MSI: $($msi.FullName)"
+
+          echo "DIAGNOSTIC_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          echo "DIAGNOSTIC_MSI=$($msi.FullName)" >> $env:GITHUB_ENV
+      - name: Upload diagnostic installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mart-pos-windows-diagnostic
+          path: |
+            ${{ env.DIAGNOSTIC_EXE }}
+            ${{ env.DIAGNOSTIC_MSI }}
+          retention-days: 14
