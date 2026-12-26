@@ -39,8 +39,8 @@ jobs:
           $bundleDir = Join-Path (Resolve-Path 'src-tauri/target/release/bundle').Path
           Write-Host "Bundle directory: $bundleDir"
 
-          $exe = Get-ChildItem -Path $bundleDir -Filter 'Mini.Mart.POS.Diagnostic_*_x64-setup.exe' -Recurse | Select-Object -First 1
-          $msi = Get-ChildItem -Path $bundleDir -Filter 'Mini.Mart.POS.Diagnostic_*_x64_en-US.msi' -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path $bundleDir -Filter 'Mini Mart POS (Diagnostic)_*_x64-setup.exe' -Recurse | Select-Object -First 1
+          $msi = Get-ChildItem -Path $bundleDir -Filter 'Mini Mart POS (Diagnostic)_*_x64_en-US.msi' -Recurse | Select-Object -First 1
 
           if (-not $exe) {
             throw "Diagnostic NSIS installer not found in $bundleDir"
