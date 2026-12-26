@@ -15,6 +15,11 @@ export function resolveImageUrl(imagePath?: string | null): string {
   return origin + '/storage/' + imagePath.replace(/^\/+/, '')
 }
 
+export function productImageUrl(p: { image_url?: string | null; image_path?: string | null }): string {
+  if (isDesktopShell()) return resolveImageUrl(p.image_path)
+  return p.image_url || resolveImageUrl(p.image_path)
+}
+
 export async function initDesktopApi(): Promise<void> {
   if (window.desktop?.apiUrl) {
     api.defaults.baseURL = window.desktop.apiUrl
