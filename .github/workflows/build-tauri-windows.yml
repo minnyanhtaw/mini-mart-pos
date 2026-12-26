@@ -57,6 +57,9 @@ jobs:
           $msi = Get-ChildItem -Path frontend/src-tauri/target/release/bundle/msi -Filter '*.msi' | Select-Object -First 1
           if (-not $msi) { throw 'MSI installer not found' }
           & ./scripts/verify-tauri-windows.ps1 -Installer $msi.FullName -InstallDir (Join-Path $env:TEMP 'mini-mart-tauri-ci-msi')
+      - name: Build Windows diagnostic installers
+        working-directory: frontend
+        run: npm run build:tauri:diagnostic -- --bundles nsis,msi
       - name: Release Windows installers
         uses: softprops/action-gh-release@v2
         with:
