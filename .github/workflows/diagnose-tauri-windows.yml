@@ -1,6 +1,8 @@
 name: Diagnose Tauri Windows UI
 
 on:
+  push:
+    branches: [tauri/windows-ci]
   workflow_dispatch:
     inputs:
       release_tag:
