@@ -9,6 +9,7 @@ export const api = axios.create({
 
 export function resolveImageUrl(imagePath?: string | null): string {
   if (!imagePath) return ''
+  if (imagePath.startsWith('http')) return imagePath
   const base = api.defaults.baseURL || ''
   const origin = base.replace(/\/api\/v1\/?$/, '')
   return origin + '/storage/' + imagePath.replace(/^\/+/, '')

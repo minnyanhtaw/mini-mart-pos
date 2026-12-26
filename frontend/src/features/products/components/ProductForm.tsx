@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api, resolveImageUrl } from '@/lib/api'
+import { compressImage } from '@/lib/imageCompress'
 import { stockBreakdown, type Product } from '../hooks/useProducts'
 type Values = any
 type UnitRow = { key: string; unit_id: string; conversion_factor: string; selling_price: string; wholesale_price: string; barcode: string }
@@ -63,7 +64,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const [units, setUnits] = useState<{ id: number; name: string }[]>([])
   const [unitRows, setUnitRows] = useState<UnitRow[]>(() => initialUnitRows(initial))
   const [imageFile, setImageFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<string | null>(initial?.image_path ?? null)
+  const [preview, setPreview] = useState<string | null>(initial?.image_url ?? initial?.image_path ?? null)
   const [form, setForm] = useState({
     name: initial?.name ?? '',
     category_id: initial?.category_id ? String(initial.category_id) : (initial?.category?.id ? String(initial.category.id) : ''),
@@ -334,7 +335,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             <Label>ပစ္စည်းပုံ</Label>
             <div className="flex items-center gap-4">
               {preview && <img src={resolveImageUrl(preview)} alt={form.name} className="size-20 rounded-md border object-cover" />}
-              <Input type="file" accept="image/*" className="max-w-sm" onChange={(e) => setImageFile(e.target.files?.[0] ?? null)} />
+              <Input type="file" accept="image/*" className="max-w-sm" onChange={async (e) => { const f = e.target.files?.[0]; if (f) setImageFile(await compressImage(f)) } } />
             </div>
           </div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.is_active} onChange={(e) => set('is_active', e.target.checked)} />အသုံးပြုမည်</label>

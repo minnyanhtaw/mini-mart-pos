@@ -1,6 +1,7 @@
 mod api;
 mod db;
 mod diagnostics;
+mod zoom;
 
 use std::fs;
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use tauri::{Manager, State};
 
 struct AppState {
     api_base_url: String,
+    data_dir: PathBuf,
     db_path: PathBuf,
     media_dir: PathBuf,
     backup_dir: PathBuf,
@@ -23,7 +25,7 @@ struct DesktopBootstrap {
     diagnostics_path: String,
 }
 
-fn app_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), String> {
+fn app_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, PathBuf), String> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let logs = data.join("logs");
@@ -32,12 +34,7 @@ fn app_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBu
     let backups = data.join("backups");
     fs::create_dir_all(&media).map_err(|e| e.to_string())?;
     fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
-    Ok((
-        data.join("mini-mart-pos.sqlite"),
-        logs,
-        media,
-        backups,
-    ))
+    Ok((data.clone(), logs, media, backups, data.join("mini-mart-pos.sqlite")))
 }
 
 #[tauri::command]
@@ -56,6 +53,38 @@ fn log_diagnostic(level: String, message: String, details: Option<String>) {
         _ => message,
     };
     diagnostics::log(&level, &text);
+}
+
+#[tauri::command]
+fn zoom_get(state: State<AppState>) -> f64 {
+    zoom::load_zoom(&state.data_dir)
+}
+
+#[tauri::command]
+fn zoom_set(state: State<AppState>, level: f64) -> Result<f64, String> {
+    zoom::save_zoom(&state.data_dir, level)?;
+    Ok(zoom::clamp_zoom(level))
+}
+
+#[tauri::command]
+fn zoom_in(state: State<AppState>) -> f64 {
+    let current = zoom::load_zoom(&state.data_dir);
+    let next = zoom::zoom_in(current);
+    let _ = zoom::save_zoom(&state.data_dir, next);
+    next
+}
+
+#[tauri::command]
+fn zoom_out(state: State<AppState>) -> f64 {
+    let current = zoom::load_zoom(&state.data_dir);
+    let next = zoom::zoom_out(current);
+    let _ = zoom::save_zoom(&state.data_dir, next);
+    next
+}
+
+#[tauri::command]
+fn zoom_reset() -> f64 {
+    zoom::ZOOM_DEFAULT
 }
 
 #[tauri::command]
@@ -78,7 +107,7 @@ fn restore_database(state: State<AppState>, backup_path: String) -> Result<(), S
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let (db_path, logs_dir, media_dir, backup_dir) = app_dirs(app.handle())?;
+            let (data_dir, logs_dir, media_dir, backup_dir, db_path) = app_dirs(app.handle())?;
             diagnostics::init(&logs_dir)?;
             diagnostics::log_startup("directories created");
 
@@ -108,6 +137,7 @@ pub fn run() {
 
             app.manage(AppState {
                 api_base_url: api_result.unwrap(),
+                data_dir,
                 db_path,
                 media_dir,
                 backup_dir,
@@ -127,7 +157,12 @@ pub fn run() {
             desktop_bootstrap,
             backup_database,
             restore_database,
-            log_diagnostic
+            log_diagnostic,
+            zoom_get,
+            zoom_set,
+            zoom_in,
+            zoom_out,
+            zoom_reset
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

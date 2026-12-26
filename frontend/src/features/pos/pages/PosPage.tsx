@@ -305,7 +305,7 @@ export function PosPage() {
                   <div key={p.id} className="rounded-lg border bg-background p-3">
                     <button type="button" disabled={soldOut} onClick={() => addToCart(p, base)}
                       className="flex w-full items-center gap-3 text-start disabled:cursor-not-allowed disabled:opacity-50">
-                      {p.image_path ? <img src={resolveImageUrl(p.image_path)} alt={p.name} className="size-12 shrink-0 rounded-md border object-cover" /> : <div className="flex size-12 shrink-0 items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">ပုံ</div>}
+                      {(p.image_url || p.image_path) ? <img src={resolveImageUrl(p.image_url || p.image_path)} alt={p.name} className="size-12 shrink-0 rounded-md border object-cover" /> : <div className="flex size-12 shrink-0 items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">ပုံ</div>}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{p.name}</p>
                         <p className="text-sm font-semibold text-primary">{money(base.selling_price)}{base.unit_name ? <span className="text-xs font-normal text-muted-foreground"> / {base.unit_name}</span> : null}</p>

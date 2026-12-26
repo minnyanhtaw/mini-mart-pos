@@ -5,6 +5,7 @@ import App from './App.tsx'
 import { AppErrorBoundary, BootstrapFailure } from './components/common/AppErrorBoundary'
 import { initDesktopApi } from './lib/api'
 import { initTheme } from './lib/theme'
+import { initDesktopZoom } from './lib/zoom'
 import { isTauri, recordDiagnostic } from './lib/tauri'
 
 initTheme()
@@ -25,6 +26,7 @@ async function bootstrap() {
   const root = createRoot(document.getElementById('root')!)
   try {
     await initDesktopApi()
+    initDesktopZoom()
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     recordDiagnostic('bootstrap', 'Desktop API bootstrap failed', message)
