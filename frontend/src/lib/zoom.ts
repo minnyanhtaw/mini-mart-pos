@@ -2,7 +2,7 @@ import { tauriInvoke, isTauri, recordDiagnostic } from './tauri'
 
 const ZOOM_STEP = 0.1
 const ZOOM_MIN = 0.75
-const ZOOM_MAX = 1.5
+const ZOOM_MAX = 3.0
 const ZOOM_DEFAULT = 1
 
 const clampZoom = (level: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, level))

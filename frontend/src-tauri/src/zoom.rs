@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 const ZOOM_FILE_NAME: &str = "zoom.json";
 pub const ZOOM_DEFAULT: f64 = 1.0;
 const ZOOM_MIN: f64 = 0.75;
-const ZOOM_MAX: f64 = 1.5;
+const ZOOM_MAX: f64 = 3.0;
 const ZOOM_STEP: f64 = 0.1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn zoom_levels_clamp_to_valid_range() {
         assert_eq!(clamp_zoom(0.5), ZOOM_MIN);
-        assert_eq!(clamp_zoom(2.0), ZOOM_MAX);
+        assert_eq!(clamp_zoom(5.0), ZOOM_MAX);
         assert_eq!(clamp_zoom(1.0), ZOOM_DEFAULT);
     }
 
