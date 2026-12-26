@@ -154,9 +154,18 @@ A diagnostic Windows build is available for investigating the black screen after
 
 ### Diagnostic configuration
 
-- `frontend/src-tauri/tauri.diagnostic.conf.json` — Separate Tauri config with `"devtools": true` enabled under `app.security`, making `Ctrl + Shift + I` / `F12` accessible in the packaged application.
-- Product name: "Mini Mart POS (Diagnostic)", version `0.1.0-diagnostic`, identifier `com.minimart.pos.diagnostic`.
+- `frontend/src-tauri/tauri.diagnostic.conf.json` — Separate Tauri config. DevTools are enabled via a `diagnostic` capability in `frontend/src-tauri/capabilities/diagnostic.json` with the `core:webview:allow-internal-toggle-devtools` permission, making `Ctrl + Shift + I` / `F12` accessible in the packaged application.
+- `frontend/src-tauri/capabilities/diagnostic.json` — Diagnostic capability granting DevTools access.
+- Product name: "Mini Mart POS (Diagnostic)", version `0.1.0`, identifier `com.minimart.pos.diagnostic`.
 - Installs alongside the regular release (different identifier), so both can coexist.
+- Note: Tauri 2 does not support `devtools` under `app.security`; the capability-based approach is used instead.
+
+### CI artifact
+
+- GitHub Actions workflow: `.github/workflows/diagnose-tauri-windows.yml`
+- Artifact name: `mini-mart-pos-windows-diagnostic`
+- Retention: 14 days
+- Download: GitHub Actions → Diagnose Tauri Windows → Artifacts
 
 ### Build
 
@@ -167,8 +176,10 @@ npm run build:tauri:diagnostic
 ```
 
 This produces:
-- `Mini.Mart.POS.Diagnostic_0.1.0_x64-setup.exe` (NSIS)
-- `Mini.Mart.POS.Diagnostic_0.1.0_x64_en-US.msi` (MSI)
+- `Mini Mart POS (Diagnostic)_0.1.0_x64-setup.exe` (NSIS)
+- `Mini Mart POS (Diagnostic)_0.1.0_x64_en-US.msi` (MSI)
+
+Note: the MSI target requires a numeric-only pre-release version identifier, so the diagnostic version is `0.1.0` (not `0.1.0-diagnostic`).
 
 ### Persistent logging
 
@@ -201,7 +212,7 @@ Sensitive data (passwords, bearer tokens, secrets, customer PII) is never logged
 
 ### Developer Tools
 
-DevTools are enabled via `"devtools": true` in `tauri.diagnostic.conf.json`. Open with `Ctrl + Shift + I` or `F12` in the packaged diagnostic application. This is **not** enabled in the regular production release.
+DevTools are enabled via the `diagnostic` capability (`core:webview:allow-internal-toggle-devtools`). Open with `Ctrl + Shift + I` or `F12` in the packaged diagnostic application. This is **not** enabled in the regular production release.
 
 ### Reproduction steps for black screen
 
@@ -217,5 +228,5 @@ DevTools are enabled via `"devtools": true` in `tauri.diagnostic.conf.json`. Ope
 
 ### Root cause status
 
-Not yet identified. The diagnostic build is the first step: enable DevTools, capture logs, reproduce on physical Windows hardware, and identify the exact failing component or request before implementing a targeted fix.
+Not yet identified. The diagnostic build and CI artifact are ready. Reproduce on physical Windows hardware, capture DevTools Console/Network logs and `logs/app.log`, identify the exact failing component or request, then implement a targeted fix.
 
