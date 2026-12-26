@@ -30,7 +30,7 @@ jobs:
         run: npx tsc -b && npm run lint && npm run build
       - name: Build Windows diagnostic installers
         working-directory: frontend
-        run: npm run build:tauri:diagnostic -- --bundles nsis,msi
+        run: npm run build:tauri:diagnostic
       - name: Locate and validate diagnostic installers
         shell: pwsh
         working-directory: frontend
