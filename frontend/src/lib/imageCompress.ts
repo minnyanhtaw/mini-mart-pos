@@ -1,5 +1,3 @@
-import { isDesktopRuntime } from "./desktop";
-
 const MAX_DIM = 1920;
 const QUALITY = 0.82;
 

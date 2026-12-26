@@ -1,7 +1,5 @@
 import { tauriInvoke, isTauri, recordDiagnostic } from './tauri'
 
-type ZoomLevel = 0.75 | 0.85 | 0.9 | 0.95 | 1 | 1.1 | 1.25 | 1.5
-
 const ZOOM_STEP = 0.1
 const ZOOM_MIN = 0.75
 const ZOOM_MAX = 1.5
@@ -9,10 +7,6 @@ const ZOOM_DEFAULT = 1
 
 const clampZoom = (level: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, level))
 
-const snapZoom = (level: number): number => {
-  const snapped = Math.round((level - ZOOM_MIN) / ZOOM_STEP) * ZOOM_STEP + ZOOM_MIN
-  return clampZoom(snapped)
-}
 
 let currentZoom = ZOOM_DEFAULT
 
