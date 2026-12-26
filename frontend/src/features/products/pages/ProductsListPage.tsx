@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Plus, Pencil, Trash2 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, resolveImageUrl } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
@@ -53,7 +53,7 @@ export function ProductsListPage() {
                   <tr key={p.id} className="border-b last:border-0 transition-colors hover:bg-muted/50">
                     <td className="py-2 pr-3 font-medium">
                       <div className="flex items-center gap-3">
-                        {p.image_url && <img src={p.image_url} alt={p.name} className="size-10 shrink-0 rounded-md border object-cover" />}
+                        {p.image_url && <img src={resolveImageUrl(p.image_url)} alt={p.name} className="size-10 shrink-0 rounded-md border object-cover" />}
                         <div>{p.name}<div className="text-xs text-muted-foreground">{p.sku || '-'}</div></div>
                       </div>
                     </td>

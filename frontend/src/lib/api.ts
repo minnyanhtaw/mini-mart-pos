@@ -7,6 +7,13 @@ export const api = axios.create({
   headers: { Accept: 'application/json' },
 })
 
+export function resolveImageUrl(url?: string | null): string | null {
+  if (!url) return null
+  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('tauri:') || url.startsWith('blob:')) return url
+  const base = api.defaults.baseURL || ''
+  return base.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '')
+}
+
 export async function initDesktopApi(): Promise<void> {
   if (window.desktop?.apiUrl) {
     api.defaults.baseURL = window.desktop.apiUrl

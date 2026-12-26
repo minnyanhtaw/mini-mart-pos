@@ -87,9 +87,15 @@ export function DashboardPage() {
 
   const data = state.data
   const s = data.stats
-  const dailyChart = data.sales_chart
-    .slice(dailyPeriod === 'week' ? -7 : -30)
-    .map((d) => ({ date: d.label, sales: Number(d.total) }))
+  const toDate = new Date()
+  const fromDate = new Date(toDate)
+  fromDate.setDate(toDate.getDate() - (dailyPeriod === 'week' ? 6 : 29))
+  const salesByDate = new Map(data.sales_chart.map((d) => [d.date, Number(d.total)]))
+  const dailyChart: { date: string; sales: number }[] = []
+  for (let day = new Date(fromDate); day <= toDate; day.setDate(day.getDate() + 1)) {
+    const iso = day.toISOString().slice(0, 10)
+    dailyChart.push({ date: iso, sales: salesByDate.get(iso) ?? 0 })
+  }
   const cards = [
     ['ယနေ့ ရောင်းအား', money(s.today_sales)],
     ['ယနေ့ အမြတ်', money(s.today_profit)],

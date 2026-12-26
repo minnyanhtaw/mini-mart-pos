@@ -6,9 +6,8 @@ import { NumberInput } from '@/components/ui/number-input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SearchableSelect } from '@/components/ui/searchable-select'
-import { api } from '@/lib/api'
+import { api, resolveImageUrl } from '@/lib/api'
 import { stockBreakdown, type Product } from '../hooks/useProducts'
-
 type Values = any
 type UnitRow = { key: string; unit_id: string; conversion_factor: string; selling_price: string; wholesale_price: string; barcode: string }
 
@@ -334,7 +333,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
           <div className="space-y-2">
             <Label>ပစ္စည်းပုံ</Label>
             <div className="flex items-center gap-4">
-              {preview && <img src={preview} alt={form.name} className="size-20 rounded-md border object-cover" />}
+              {preview && <img src={resolveImageUrl(preview)} alt={form.name} className="size-20 rounded-md border object-cover" />}
               <Input type="file" accept="image/*" className="max-w-sm" onChange={(e) => setImageFile(e.target.files?.[0] ?? null)} />
             </div>
           </div>

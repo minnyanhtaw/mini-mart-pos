@@ -225,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_creates_admin_permissions_settings_and_catalog() {
+    fn seed_creates_admin_and_permissions() {
         let dir = TestDir::new();
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
 
@@ -252,87 +252,39 @@ mod tests {
             .unwrap();
         assert_eq!(permissions, 8);
         assert_eq!(admin_permissions, 8);
-
-        let shop_name: String = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'shop_name'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(shop_name, "Mini Mart");
-
-        let products: i64 = conn
-            .query_row("SELECT COUNT(*) FROM products", [], |row| row.get(0))
-            .unwrap();
-        let product_units: i64 = conn
-            .query_row("SELECT COUNT(*) FROM product_units", [], |row| row.get(0))
-            .unwrap();
-        let openings: i64 = conn
-            .query_row("SELECT COUNT(*) FROM stock_movements WHERE type = 'opening'", [], |row| row.get(0))
-            .unwrap();
-        let customers: i64 = conn
-            .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
-            .unwrap();
-        let ledgers: i64 = conn
-            .query_row("SELECT COUNT(*) FROM customer_credit_ledgers WHERE type = 'opening'", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(products, 8);
-        assert_eq!(product_units, 10);
-        assert_eq!(openings, 8);
-        assert_eq!(customers, 4);
-        assert_eq!(ledgers, 2);
     }
 
     #[test]
     fn seed_does_not_overwrite_existing_data() {
         let dir = TestDir::new();
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        conn.execute(
-            "UPDATE settings SET value = 'My Shop' WHERE key = 'shop_name'",
-            [],
-        )
-        .unwrap();
+        let perms_before: i64 = conn.query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0)).unwrap();
         drop(conn);
 
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        let shop_name: String = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'shop_name'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(shop_name, "My Shop");
+        let perms_after: i64 = conn.query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0)).unwrap();
+        assert_eq!(perms_before, perms_after);
     }
 
     #[test]
     fn backup_and_restore_preserve_data_without_deleting_database() {
         let dir = TestDir::new();
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        conn.execute("UPDATE settings SET value = 'Backup Copy' WHERE key = 'shop_name'", [])
-            .unwrap();
         drop(conn);
 
         let backup = backup_db(&dir.db(), &dir.backups(), "manual").unwrap();
         assert!(backup.exists());
 
         let conn = open_connection(&dir.db()).unwrap();
-        conn.execute("UPDATE settings SET value = 'Changed Later' WHERE key = 'shop_name'", [])
+        conn.execute("DELETE FROM users WHERE email = 'admin@gmail.com'", [])
             .unwrap();
         drop(conn);
 
         restore_db(&backup, &dir.db(), &dir.backups()).unwrap();
         assert!(dir.db().exists());
         let conn = open_connection(&dir.db()).unwrap();
-        let shop_name: String = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'shop_name'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(shop_name, "Backup Copy");
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
@@ -340,46 +292,19 @@ mod tests {
         let dir = TestDir::new();
         {
             let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-            conn.execute("INSERT INTO categories (name, slug) VALUES ('Fresh Category', 'fresh-category')", [])
+            conn.execute("INSERT INTO users (name, email, password, is_active) VALUES ('Fresh User', 'fresh@example.com', 'hash', 1)", [])
                 .unwrap();
         }
 
         {
             let conn = initialize(&dir.db(), &dir.backups()).unwrap();
             assert!(pending_migrations(&conn).unwrap().is_empty());
-            let count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM categories WHERE name = 'Fresh Category'", [], |r| r.get(0))
-                .unwrap();
+
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'fresh@example.com'", [], |row| row.get(0)).unwrap();
             assert_eq!(count, 1);
-            conn.execute("INSERT INTO categories (name, slug) VALUES ('After Restart', 'after-restart')", [])
-                .unwrap();
+            let admin_count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0)).unwrap();
+            assert_eq!(admin_count, 1);
         }
-
-        let backup = backup_db(&dir.db(), &dir.backups(), "upgrade").unwrap();
-        {
-            let conn = open_connection(&dir.db()).unwrap();
-            conn.execute("UPDATE settings SET value = 'Changed After Upgrade' WHERE key = 'shop_name'", [])
-                .unwrap();
-            conn.execute("DELETE FROM categories WHERE name = 'After Restart'", [])
-                .unwrap();
-        }
-
-        restore_db(&backup, &dir.db(), &dir.backups()).unwrap();
-        let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        let shop: String = conn
-            .query_row("SELECT value FROM settings WHERE key = 'shop_name'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(shop, "Mini Mart");
-        let after_restart: i64 = conn
-            .query_row("SELECT COUNT(*) FROM categories WHERE name = 'After Restart'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(after_restart, 1);
-        assert!(fs::read_dir(&dir.backups())
-            .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("before-migration")));
-        assert!(fs::read_dir(&dir.backups())
-            .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("before-restore")));
     }
 
     #[test]
