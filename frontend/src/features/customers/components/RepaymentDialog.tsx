@@ -7,6 +7,7 @@ import { NumberInput } from '@/components/ui/number-input'
 import { Label } from '@/components/ui/label'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { paymentMethods } from '@/features/sales/hooks/useSales'
 import type { Customer } from '../hooks/useCustomers'
 
 const money = (n: number | string) => Number(n).toLocaleString() + ' ကျပ်'
@@ -79,7 +80,7 @@ export function RepaymentDialog({ customer, open, onOpenChange, onSuccess }: {
           </div>
           <div className="space-y-2">
             <Label>ငွေပေးချေနည်း</Label>
-            <SearchableSelect value={method} onChange={setMethod} options={[{ value: 'cash', label: 'ငွေသား' }, { value: 'card', label: 'ကတ်' }, { value: 'transfer', label: 'လွှဲပြောင်း' }]} />
+            <SearchableSelect value={method} onChange={setMethod} options={paymentMethods} />
           </div>
           <div className="space-y-2"><Label>ငွေလွှဲအမှတ် / ကိုးကားချက်</Label><Input value={reference} onChange={(e) => setReference(e.target.value)} /></div>
           <div className="space-y-2"><Label>မှတ်ချက်</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>

@@ -37,36 +37,23 @@ class Product extends Model
             return null;
         }
 
-        $disk = Storage::disk(config('filesystems.default'));
-        $config = config('filesystems.disks.'.config('filesystems.default'));
+        $default = config('filesystems.default');
+        $config = config('filesystems.disks.'.$default);
 
-        if (config('filesystems.default') === 'silo' && ($config['driver'] ?? null) === 's3') {
+        if (($config['driver'] ?? null) === 's3') {
             try {
-                return Storage::disk('silo_public')->temporaryUrl($this->image_path, now()->addHours(24));
+                return Storage::disk($default === 'silo' ? 'silo_public' : $default)
+                    ->temporaryUrl($this->image_path, now()->addHours(24));
             } catch (\Throwable) {
+                return null;
             }
         }
 
         if (! empty($config['url'])) {
-            $url = rtrim($config['url'], '/');
-            $bucket = $config['bucket'] ?? null;
-
-            if (($config['driver'] ?? null) === 's3' && $bucket && ! str_contains($url, '/'.$bucket)) {
-                $url .= '/'.$bucket;
-            }
-
-            return $url.'/'.ltrim($this->image_path, '/');
+            return rtrim((string) $config['url'], '/').'/'.ltrim($this->image_path, '/');
         }
 
-        if (config('filesystems.default') === 'silo') {
-            $endpoint = rtrim((string) ($config['endpoint'] ?? ''), '/');
-            $bucket = $config['bucket'] ?? '';
-            if ($endpoint && $bucket) {
-                return $endpoint.'/'.$bucket.'/'.ltrim($this->image_path, '/');
-            }
-        }
-
-        return $this->image_path;
+        return null;
     }
 
     public function category(): BelongsTo

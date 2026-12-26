@@ -9,6 +9,8 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api } from '@/lib/api'
 import { conversionForUnit, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
 
+const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျပ်`
+
 export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { initialProductId?: number; onRestocked: (product: Product, type: string) => void; onCancel: () => void }) {
   const [products, setProducts] = useState<Product[]>([])
   const [productId, setProductId] = useState(initialProductId ? String(initialProductId) : '')
@@ -126,13 +128,13 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
         </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-2"><Label>ရွေးထားသောယူနစ် ဝယ်ဈေး (၁ {unitName}အတွက်)</Label><NumberInput allowDecimal min="0" value={effectiveUnitCost} onValueChange={(v) => { setUnitCost(v); setCostTouched(true) }} /></div>
+        <div className="space-y-2"><Label>ရွေးထားသောယူနစ် ဝယ်ဈေး (၁ {unitName}အတွက် · ကျပ်)</Label><NumberInput allowDecimal min="0" value={effectiveUnitCost} onValueChange={(v) => { setUnitCost(v); setCostTouched(true) }} /></div>
         <div className="space-y-2"><Label>မှတ်ချက်</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>
       </div>
       {selectedProduct && quantity !== '' && (
         <div className="space-y-1 rounded bg-muted/50 px-3 py-2 text-sm">
-          <p>စုစုပေါင်း ပြောင်းလဲ လက်ကျန် ({baseUnitName}): <strong>{totalBaseUnits} {baseUnitName}</strong>{conversion > 1 ? ` = ${quantity} ${unitName} × ${conversion}` : ''}</p>
-          <p>စုစုပေါင်း ဝယ်ဈေး: <strong>{totalCost}</strong>{conversion > 1 ? ` (အခြေခံ ${Math.round(Number(effectiveUnitCost || 0) / conversion)} / ${baseUnitName})` : ''}</p>
+          <p>စုစုပေါင်း ပြောင်းလဲ လက်ကျန် ({baseUnitName}): <strong>{totalBaseUnits} {baseUnitName}</strong>{conversion > 1 ? ` = ${quantity} ${unitName} × ${conversion} ${baseUnitName}` : ''}</p>
+          <p>စုစုပေါင်း ဝယ်ဈေး: <strong>{money(totalCost)}</strong>{conversion > 1 ? ` (အခြေခံ ${money(Math.round(Number(effectiveUnitCost || 0) / conversion))} / ၁ ${baseUnitName})` : ''}</p>
         </div>
       )}
       <DialogFooter>

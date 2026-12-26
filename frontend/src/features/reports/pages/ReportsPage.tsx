@@ -16,7 +16,6 @@ type Report = {
   to: string
   sales_total: number
   total_discount: number
-  total_tax: number
   cogs: number
   gross_profit: number
   sale_count: number

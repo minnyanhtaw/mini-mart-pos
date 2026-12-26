@@ -48,6 +48,7 @@
   "build": {
     "appId": "com.minimart.pos",
     "productName": "Mini Mart POS",
+    "icon": "electron/icon.png",
     "directories": {
       "output": "release"
     },

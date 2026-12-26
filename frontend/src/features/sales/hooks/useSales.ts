@@ -34,7 +34,6 @@ export type Sale = {
   status: string
   subtotal: string
   discount_amount: string
-  tax_amount: string
   grand_total: string
   paid_amount: string
   due_amount: string
@@ -50,7 +49,12 @@ export type Sale = {
 }
 
 export const paymentStatusLabel = (v: string) => (v === 'paid' ? 'ပေးဆပ်ပြီး' : 'ကျန်ငွေရှိ')
-export const paymentMethodLabel = (v: string) => ({ cash: 'ငွေသား', card: 'ကတ်', transfer: 'လွှဲပြောင်း', credit: 'ခရက်ဒစ်' }[v] ?? v)
+export const paymentMethodLabel = (v: string) => ({ cash: 'Cash', card: 'Card', transfer: 'Transfer', credit: 'Credit' }[v] ?? v)
+export const paymentMethods = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'transfer', label: 'Transfer' },
+]
 
 export function useSales() {
   const [params, setParams] = useSearchParams()

@@ -14,6 +14,7 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { conversionForUnit, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
+import { paymentMethods } from '@/features/sales/hooks/useSales'
 import type { Customer } from '@/features/customers/hooks/useCustomers'
 
 type UnitOption = { unit_id: number; unit_name: string; selling_price: number; conversion: number }
@@ -39,8 +40,6 @@ const unitOptions = (p: Product): UnitOption[] => {
   return [base, ...extras]
 }
 
-const availableQty = (p: Product, option: UnitOption) => Math.max(0, Math.floor(Number(p.stock) / option.conversion))
-
 export function PosPage() {
   const navigate = useNavigate()
   const searchRef = useRef<HTMLInputElement>(null)
@@ -53,10 +52,11 @@ export function PosPage() {
   const [checkoutOpen, setCheckoutOpen] = useState(false)
   const [customerId, setCustomerId] = useState('')
   const [discount, setDiscount] = useState('0')
-  const [tax, setTax] = useState('0')
   const [paid, setPaid] = useState('')
   const [paidTouched, setPaidTouched] = useState(false)
   const [method, setMethod] = useState('cash')
+  const [splitEnabled, setSplitEnabled] = useState(false)
+  const [splitPayments, setSplitPayments] = useState<{ method: string; amount: string }[]>([{ method: 'cash', amount: '' }])
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState<{ paid?: boolean; payment?: string }>({})
@@ -94,17 +94,20 @@ export function PosPage() {
     }
   }
 
+  const usedBaseOutside = (lines: CartLine[], productId: number, exceptKey?: string) =>
+    lines.filter((l) => l.product.id === productId && l.key !== exceptKey)
+      .reduce((sum, l) => sum + l.quantity * l.option.conversion, 0)
+
   const addToCart = (product: Product, option?: UnitOption) => {
     setErrors((p) => ({ ...p, payment: undefined }))
     const chosen = option ?? unitOptions(product)[0]
     const key = `${product.id}:${chosen.unit_id}`
+    if (usedBaseOutside(cart, product.id) + chosen.conversion > Number(product.stock)) {
+      toast.error(`လက်ကျန်မလုံလောက်ပါ: ${product.name}`)
+      return
+    }
     setCart((prev) => {
       const existing = prev.find((l) => l.key === key)
-      const current = existing?.quantity ?? 0
-      if (current >= availableQty(product, chosen)) {
-        toast.error(`လက်ကျန်မလုံလောက်ပါ: ${product.name}`)
-        return prev
-      }
       if (existing) return prev.map((l) => l.key === key ? { ...l, quantity: l.quantity + 1 } : l)
       return [...prev, { key, product, option: chosen, quantity: 1 }]
     })
@@ -112,16 +115,46 @@ export function PosPage() {
   }
 
   const changeQty = (key: string, delta: number) => {
-    setCart((prev) => prev.flatMap((l) => {
-      if (l.key !== key) return [l]
-      const next = l.quantity + delta
-      if (next <= 0) return []
-      if (next > availableQty(l.product, l.option)) {
-        toast.error(`လက်ကျန်မလုံလောက်ပါ: ${l.product.name}`)
-        return [l]
+    const line = cart.find((l) => l.key === key)
+    if (!line) return
+    const next = line.quantity + delta
+    if (next <= 0) {
+      setCart((prev) => prev.filter((l) => l.key !== key))
+      return
+    }
+    const availableBase = Number(line.product.stock) - usedBaseOutside(cart, line.product.id, key)
+    if (next * line.option.conversion > availableBase) {
+      toast.error(`လက်ကျန်မလုံလောက်ပါ: ${line.product.name}`)
+      return
+    }
+    setCart((prev) => prev.map((l) => l.key === key ? { ...l, quantity: next } : l))
+  }
+
+  const changeUnit = (key: string, newUnitId: number) => {
+    const line = cart.find((l) => l.key === key)
+    if (!line) return
+    const nextOption = unitOptions(line.product).find((o) => o.unit_id === newUnitId)
+    if (!nextOption || nextOption.unit_id === line.option.unit_id) return
+    setErrors((p) => ({ ...p, payment: undefined }))
+    const otherLines = cart.filter((l) => l.key !== key)
+    const availableBase = Number(line.product.stock) - usedBaseOutside(cart, line.product.id, key)
+    const maxQty = Math.floor(availableBase / nextOption.conversion)
+    if (maxQty < 1) {
+      toast.error(`လက်ကျန်မလုံလောက်ပါ: ${line.product.name}`)
+      return
+    }
+    const nextQty = Math.min(Math.max(1, Math.round(line.quantity * line.option.conversion / nextOption.conversion)), maxQty)
+    const nextKey = `${line.product.id}:${nextOption.unit_id}`
+    const existing = otherLines.find((l) => l.key === nextKey)
+    if (existing) {
+      if (existing.quantity + nextQty > maxQty) {
+        toast.error(`လက်ကျန်မလုံလောက်ပါ: ${line.product.name}`)
+        return
       }
-      return [{ ...l, quantity: next }]
-    }))
+      setCart(otherLines.map((l) => l.key === nextKey ? { ...l, quantity: l.quantity + nextQty } : l))
+      return
+    }
+    setCart([...otherLines, { ...line, key: nextKey, option: nextOption, quantity: nextQty }])
   }
 
   const onBarcodeEnter = async () => {
@@ -161,22 +194,35 @@ export function PosPage() {
 
   const subtotal = useMemo(() => cart.reduce((sum, l) => sum + l.option.selling_price * l.quantity, 0), [cart])
   const discountAmount = Math.max(0, Number(discount || 0))
-  const taxAmount = Math.max(0, Number(tax || 0))
-  const grandTotal = Math.max(0, subtotal - Math.min(discountAmount, subtotal) + taxAmount)
-  const effectivePaid = method === 'credit' ? '0' : (paidTouched ? paid : String(grandTotal))
-  const paidAmount = Math.max(0, Number(effectivePaid || 0))
+  const grandTotal = Math.max(0, subtotal - Math.min(discountAmount, subtotal))
+  const splitPaidAmount = splitEnabled
+    ? splitPayments.reduce((sum, p) => sum + Math.max(0, Number(p.amount || 0)), 0)
+    : 0
+  const effectivePaid = splitEnabled
+    ? String(splitPaidAmount)
+    : (method === 'credit' ? '0' : (paidTouched ? paid : String(grandTotal)))
+  const paidAmount = splitEnabled ? Math.min(splitPaidAmount, grandTotal) : Math.max(0, Number(effectivePaid || 0))
   const dueAmount = Math.max(0, grandTotal - paidAmount)
-  const changeAmount = Math.max(0, paidAmount - grandTotal)
+  const changeAmount = splitEnabled ? Math.max(0, splitPaidAmount - grandTotal) : Math.max(0, paidAmount - grandTotal)
   const selectedCustomer = customers.find((c) => String(c.id) === customerId)
   const overCreditLimit = !!selectedCustomer
     && Number(selectedCustomer.credit_limit) > 0
     && Number(selectedCustomer.outstanding_balance) + dueAmount > Number(selectedCustomer.credit_limit)
 
+  const updateSplit = (index: number, patch: Partial<{ method: string; amount: string }>) => {
+    setSplitPayments((prev) => prev.map((p, i) => i === index ? { ...p, ...patch } : p))
+    setErrors((p) => ({ ...p, paid: false, payment: undefined }))
+  }
+
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const next: typeof errors = { paid: !String(effectivePaid).trim() }
+    const next: typeof errors = {
+      paid: splitEnabled
+        ? splitPayments.some((p) => !String(p.amount).trim() || Number(p.amount) <= 0)
+        : (method !== 'credit' && !String(effectivePaid).trim()),
+    }
     if (discountAmount > subtotal) next.payment = 'လျှော့ဈေး စုစုပေါင်းထက် ပိုနေပါသည်'
-    else if (method === 'credit' && !customerId) next.payment = 'အကြွေးရောင်းရန် ဖောက်သည် ရွေးချယ်ပါ'
+    else if ((!splitEnabled && method === 'credit') && !customerId) next.payment = 'အကြွေးရောင်းရန် ဖောက်သည် ရွေးချယ်ပါ'
     else if (!customerId && dueAmount > 0) next.payment = 'လျှောက်လာဖောက်သည်အတွက် ငွေပေးချေမှု မလုံလောက်ပါ'
     else if (overCreditLimit) next.payment = 'အကြွေးကန့်သတ်ချက် ကျော်လွန်နေပါသည်'
     else {
@@ -188,11 +234,10 @@ export function PosPage() {
 
     setSubmitting(true)
     try {
-      const { data } = await api.post('/sales', {
+      const payload: Record<string, unknown> = {
         customer_id: customerId ? Number(customerId) : null,
-        payment_method: method,
+        payment_method: splitEnabled ? (dueAmount > 0 ? 'credit' : splitPayments[0].method) : method,
         discount_amount: discountAmount,
-        tax_amount: taxAmount,
         paid_amount: paidAmount,
         note: note.trim() || null,
         items: cart.map((l) => ({
@@ -201,15 +246,20 @@ export function PosPage() {
           quantity: l.quantity,
           unit_price: l.option.selling_price,
         })),
-      })
+      }
+      if (splitEnabled) {
+        payload.payments = splitPayments.map((p) => ({ method: p.method, amount: Number(p.amount) }))
+      }
+      const { data } = await api.post('/sales', payload)
       toast.success(`ရောင်းချပြီးပါပြီ · ${data.invoice_no}`)
       setCart([])
       setCustomerId('')
       setDiscount('0')
-      setTax('0')
       setPaid('')
       setPaidTouched(false)
       setMethod('cash')
+      setSplitEnabled(false)
+      setSplitPayments([{ method: 'cash', amount: '' }])
       setNote('')
       setErrors({})
       setCheckoutOpen(false)
@@ -218,6 +268,7 @@ export function PosPage() {
       const message = err.response?.data?.errors?.items?.[0]
         || err.response?.data?.errors?.discount_amount?.[0]
         || err.response?.data?.errors?.customer_id?.[0]
+        || err.response?.data?.errors?.payments?.[0]
         || err.response?.data?.message
         || 'ရောင်းချ၍မရပါ'
       toast.error(message)
@@ -229,7 +280,7 @@ export function PosPage() {
       <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းချမည်' }]} />
       <PageHeader title="ရောင်းချမည်" description="ပစ္စည်းရွေးချယ်၍ ချက်ချင်း ဘောက်ချာထုတ်ပါ" />
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_24rem]">
         <Card>
           <CardHeader className="pb-3">
             <CardTitle>ပစ္စည်းရွေးချယ်ရန်</CardTitle>
@@ -242,15 +293,14 @@ export function PosPage() {
               </div>
             </div>
             {loadingProducts && <p className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</p>}
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {!loadingProducts && products.map((p) => {
                 const options = unitOptions(p)
                 const base = options[0]
                 const extras = options.slice(1)
-                const inCart = cart.find((l) => l.key === `${p.id}:${base.unit_id}`)?.quantity ?? 0
                 const usedBase = cart.filter((l) => l.product.id === p.id).reduce((sum, l) => sum + l.quantity * l.option.conversion, 0)
                 const remainingBase = Math.max(0, Number(p.stock) - usedBase)
-                const soldOut = availableQty(p, base) <= inCart
+                const soldOut = remainingBase < base.conversion
                 return (
                   <div key={p.id} className="rounded-lg border bg-background p-3">
                     <button type="button" disabled={soldOut} onClick={() => addToCart(p, base)}
@@ -265,13 +315,12 @@ export function PosPage() {
                     {extras.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2">
                         {extras.map((opt) => {
-                          const used = cart.find((l) => l.key === `${p.id}:${opt.unit_id}`)?.quantity ?? 0
-                          const available = availableQty(p, opt)
+                          const available = Math.floor(remainingBase / opt.conversion)
                           return (
-                            <button key={opt.unit_id} type="button" disabled={used >= available}
+                            <button key={opt.unit_id} type="button" disabled={available < 1}
                               onClick={() => addToCart(p, opt)}
                               className="rounded-md border bg-muted/40 px-2 py-1 text-xs transition-colors hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50">
-                              {opt.unit_name} · {money(opt.selling_price)} <span className="text-muted-foreground">({available - used})</span>
+                              {opt.unit_name} · {money(opt.selling_price)} <span className="text-muted-foreground">({available})</span>
                             </button>
                           )
                         })}
@@ -290,20 +339,37 @@ export function PosPage() {
           <CardContent className="space-y-4">
             <div className="max-h-72 space-y-2 overflow-y-auto">
               {cart.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">ပစ္စည်း မရွေးချယ်ရသေးပါ</p>}
-              {cart.map((l) => (
-                <div key={l.key} className="flex items-center gap-2 rounded-md border p-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{l.product.name}</p>
-                    <p className="text-xs text-muted-foreground">{money(l.option.selling_price)}{l.option.unit_name ? ` / ${l.option.unit_name}` : ''}{l.option.conversion > 1 ? ` (=${l.option.conversion} ${l.product.unit?.name ?? ''})` : ''}</p>
+              {cart.map((l) => {
+                const options = unitOptions(l.product)
+                return (
+                  <div key={l.key} className="space-y-2 rounded-md border p-2">
+                    <div className="flex items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium">{l.product.name}</p>
+                        <p className="text-xs text-muted-foreground">{money(l.option.selling_price)}{l.option.unit_name ? ` / ${l.option.unit_name}` : ''}{l.option.conversion > 1 ? ` (=${l.option.conversion} ${l.product.unit?.name ?? ''})` : ''}</p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button type="button" size="icon" variant="outline" className="size-8" onClick={() => changeQty(l.key, -1)}><Minus className="size-3.5" /></Button>
+                        <span className="w-8 text-center text-sm font-medium">{l.quantity}</span>
+                        <Button type="button" size="icon" variant="outline" className="size-8" onClick={() => changeQty(l.key, 1)}><Plus className="size-3.5" /></Button>
+                        <Button type="button" size="icon" variant="ghost" className="size-8 text-destructive" onClick={() => setCart((p) => p.filter((x) => x.key !== l.key))}><Trash2 className="size-3.5" /></Button>
+                      </div>
+                    </div>
+                    {options.length > 1 && (
+                      <SearchableSelect
+                        compact
+                        value={String(l.option.unit_id)}
+                        onChange={(v) => changeUnit(l.key, Number(v))}
+                        placeholder="ယူနစ်ရွေးပါ"
+                        options={options.map((o) => ({
+                          value: String(o.unit_id),
+                          label: `${o.unit_name} · ${money(o.selling_price)}${o.conversion > 1 ? ` (=${o.conversion} ${l.product.unit?.name ?? ''})` : ''}`,
+                        }))}
+                      />
+                    )}
                   </div>
-                  <div className="flex items-center gap-1">
-                    <Button type="button" size="icon" variant="outline" className="size-8" onClick={() => changeQty(l.key, -1)}><Minus className="size-3.5" /></Button>
-                    <span className="w-8 text-center text-sm font-medium">{l.quantity}</span>
-                    <Button type="button" size="icon" variant="outline" className="size-8" onClick={() => changeQty(l.key, 1)}><Plus className="size-3.5" /></Button>
-                    <Button type="button" size="icon" variant="ghost" className="size-8 text-destructive" onClick={() => setCart((p) => p.filter((x) => x.key !== l.key))}><Trash2 className="size-3.5" /></Button>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
 
             <div className="space-y-1 border-t pt-3 text-sm">
@@ -331,7 +397,7 @@ export function PosPage() {
           <form className="space-y-4" onSubmit={(e) => void onSubmit(e)} noValidate>
             <div className="space-y-2">
               <Label>ဖောက်သည်</Label>
-              <SearchableSelect autoFocus={method === 'credit'} allowCreate value={customerId} placeholder="လျှောက်လာဖောက်သည် သို့မဟုတ် အမည်ရိုက်ပါ"
+              <SearchableSelect autoFocus={!splitEnabled && method === 'credit'} allowCreate value={customerId} placeholder="လျှောက်လာဖောက်သည် သို့မဟုတ် အမည်ရိုက်ပါ"
                 onChange={(v) => {
                   setErrors((p) => ({ ...p, payment: undefined }))
                   if (v.startsWith('new:')) {
@@ -346,32 +412,63 @@ export function PosPage() {
                     match: c.name,
                   })),
                 ]} />
-              {selectedCustomer && <p className="text-xs text-muted-foreground">ခရက်ဒစ်ကန်သတ်း {money(selectedCustomer.credit_limit)} · လက်ရှိကျန်ငွေ {money(selectedCustomer.outstanding_balance)}</p>}
+              {selectedCustomer && <p className="text-xs text-muted-foreground">Credit limit {money(selectedCustomer.credit_limit)} · လက်ရှိကျန်ငွေ {money(selectedCustomer.outstanding_balance)}</p>}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2"><Label>လျှော့ဈေး</Label><NumberInput min="0" value={discount} onValueChange={(v) => { setDiscount(v); setErrors((p) => ({ ...p, payment: undefined })) }} /></div>
-              <div className="space-y-2"><Label>အခွန်</Label><NumberInput min="0" value={tax} onValueChange={setTax} /></div>
-            </div>
+            <div className="space-y-2"><Label>လျှော့ဈေး</Label><NumberInput min="0" value={discount} onValueChange={(v) => { setDiscount(v); setErrors((p) => ({ ...p, payment: undefined })) }} /></div>
 
             <div className="space-y-1 border-t pt-3 text-sm">
               <div className="flex justify-between"><span className="text-muted-foreground">စုစုပေါင်း</span><span>{money(subtotal)}</span></div>
               <div className="flex justify-between text-base font-semibold"><span>ပေးရငွေ</span><span>{money(grandTotal)}</span></div>
             </div>
 
-            <div className="space-y-2">
-              <Label required>ပေးထားငွေ</Label>
-              <NumberInput autoFocus={method !== 'credit'} min="0" value={effectivePaid} disabled={method === 'credit'} aria-invalid={!!errors.paid}
-                onValueChange={(v) => { setPaid(v); setPaidTouched(true); setErrors((p) => ({ ...p, paid: false, payment: undefined })) }} />
-              {errors.paid && <p className="text-xs text-destructive">လိုအပ်သည်</p>}
-              <div className="flex justify-between text-sm"><span className="text-muted-foreground">ကျန်ငွေ</span><span className={dueAmount > 0 ? 'font-medium text-destructive' : ''}>{money(dueAmount)}</span></div>
-              <div className="flex justify-between text-sm"><span className="text-muted-foreground">ပြန်ငွေ</span><span>{money(changeAmount)}</span></div>
+            <div className="flex items-center justify-between">
+              <Label>ငွေပေးချေနည်း</Label>
+              <Button type="button" size="sm" variant={splitEnabled ? 'default' : 'outline'} onClick={() => { setSplitEnabled((v) => !v); setErrors({}) }}>
+                {splitEnabled ? 'Single Payment' : 'Split Payment'}
+              </Button>
             </div>
 
-            <div className="space-y-2">
-              <Label>ငွေပေးချေနည်း</Label>
-              <SearchableSelect value={method} onChange={(v) => { setMethod(v); setPaid(v === 'credit' ? '0' : ''); setPaidTouched(v === 'credit'); setErrors((p) => ({ ...p, payment: undefined })) }} options={[{ value: 'cash', label: 'ငွေသား' }, { value: 'card', label: 'ကတ်' }, { value: 'transfer', label: 'လွှဲပြောင်း' }, { value: 'credit', label: 'အကြွေး' }]} />
-            </div>
+            {splitEnabled ? (
+              <div className="space-y-2">
+                {splitPayments.map((p, i) => (
+                  <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,7rem)_auto] items-end gap-2">
+                    <div className="space-y-1">
+                      {i === 0 && <Label className="text-xs">Method</Label>}
+                      <SearchableSelect value={p.method} onChange={(v) => updateSplit(i, { method: v })} options={paymentMethods} />
+                    </div>
+                    <div className="space-y-1">
+                      {i === 0 && <Label className="text-xs">Amount</Label>}
+                      <NumberInput min="0" value={p.amount} aria-invalid={!!errors.paid}
+                        onValueChange={(v) => updateSplit(i, { amount: v })} />
+                    </div>
+                    <Button type="button" size="icon" variant="ghost" className="size-10 text-destructive" disabled={splitPayments.length <= 1}
+                      onClick={() => setSplitPayments((prev) => prev.filter((_, idx) => idx !== i))}><Trash2 className="size-3.5" /></Button>
+                  </div>
+                ))}
+                <Button type="button" size="sm" variant="outline" onClick={() => setSplitPayments((prev) => [...prev, { method: 'card', amount: '' }])}>
+                  <Plus className="mr-1 size-3.5" />Add payment
+                </Button>
+                {errors.paid && <p className="text-xs text-destructive">လိုအပ်သည်</p>}
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">ပေးငွေ စုစုပေါင်း</span><span>{money(splitPaidAmount)}</span></div>
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">ကျန်ငွေ</span><span className={dueAmount > 0 ? 'font-medium text-destructive' : ''}>{money(dueAmount)}</span></div>
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">ပြန်အမ်းငွေ</span><span>{money(changeAmount)}</span></div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="space-y-2">
+                  <Label required>ပေးထားငွေ</Label>
+                  <NumberInput autoFocus={method !== 'credit'} min="0" value={effectivePaid} disabled={method === 'credit'} aria-invalid={!!errors.paid}
+                    onValueChange={(v) => { setPaid(v); setPaidTouched(true); setErrors((p) => ({ ...p, paid: false, payment: undefined })) }} />
+                  {errors.paid && <p className="text-xs text-destructive">လိုအပ်သည်</p>}
+                </div>
+                <div className="space-y-2">
+                  <SearchableSelect value={method} onChange={(v) => { setMethod(v); setPaid(v === 'credit' ? '0' : ''); setPaidTouched(v === 'credit'); setErrors((p) => ({ ...p, payment: undefined })) }} options={[...paymentMethods, { value: 'credit', label: 'Credit' }]} />
+                </div>
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">ကျန်ငွေ</span><span className={dueAmount > 0 ? 'font-medium text-destructive' : ''}>{money(dueAmount)}</span></div>
+                <div className="flex justify-between text-sm"><span className="text-muted-foreground">ပြန်အမ်းငွေ</span><span>{money(changeAmount)}</span></div>
+              </div>
+            )}
             <div className="space-y-2"><Label>မှတ်ချက်</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>
             {errors.payment && <p className="text-xs text-destructive">{errors.payment}</p>}
             {!errors.payment && overCreditLimit && <p className="text-xs text-destructive">အကြွေးကန့်သတ်ချက် ကျော်လွန်နေပါသည်</p>}

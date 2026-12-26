@@ -3,7 +3,6 @@ import { toast } from 'sonner'
 import { Monitor, Moon, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NumberInput } from '@/components/ui/number-input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
@@ -23,7 +22,6 @@ export function SettingsPage() {
     currency: 'MMK',
     phone: '',
     address: '',
-    tax_rate: '0',
     receipt_footer: '',
     allow_negative_stock: false,
   })
@@ -39,7 +37,6 @@ export function SettingsPage() {
         currency: d.currency ?? 'MMK',
         phone: d.phone ?? '',
         address: d.address ?? '',
-        tax_rate: String(d.tax_rate ?? '0'),
         receipt_footer: d.receipt_footer ?? '',
         allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true,
       })
@@ -68,7 +65,6 @@ export function SettingsPage() {
                 currency: form.currency.trim(),
                 phone: form.phone.trim(),
                 address: form.address.trim(),
-                tax_rate: Number(form.tax_rate || 0),
                 receipt_footer: form.receipt_footer.trim(),
                 allow_negative_stock: form.allow_negative_stock ? '1' : '0',
               },
@@ -83,14 +79,13 @@ export function SettingsPage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2"><Label>ငွေကြေး</Label><Input value={form.currency} onChange={(e) => set('currency', e.target.value)} /></div>
-              <div className="space-y-2"><Label>အခွန်နှုန်း (%)</Label><NumberInput min="0" value={form.tax_rate} onValueChange={(v) => set('tax_rate', v)} /></div>
               <div className="space-y-2"><Label>ဆိုင်ဖုန်းနံပါတ်</Label><Input value={form.phone} onChange={(e) => set('phone', e.target.value)} /></div>
               <div className="space-y-2"><Label>ဆိုင်လိပ်စာ</Label><Input value={form.address} onChange={(e) => set('address', e.target.value)} /></div>
             </div>
             <div className="space-y-2"><Label>ဘောက်ချာအောက်စာသား</Label><Input value={form.receipt_footer} onChange={(e) => set('receipt_footer', e.target.value)} /></div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.allow_negative_stock} onChange={(e) => set('allow_negative_stock', e.target.checked)} />လက်ကျန်အနုတ်ပြဖွင့်ရန်</label>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={() => void api.get('/settings').then((r) => { const d = r.data.data || {}; setForm({ shop_name: d.shop_name ?? '', currency: d.currency ?? 'MMK', phone: d.phone ?? '', address: d.address ?? '', tax_rate: String(d.tax_rate ?? '0'), receipt_footer: d.receipt_footer ?? '', allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true }) })}>မပြုလုပ်တော့ပါ</Button>
+              <Button type="button" variant="outline" onClick={() => void api.get('/settings').then((r) => { const d = r.data.data || {}; setForm({ shop_name: d.shop_name ?? '', currency: d.currency ?? 'MMK', phone: d.phone ?? '', address: d.address ?? '', receipt_footer: d.receipt_footer ?? '', allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true }) })}>မပြုလုပ်တော့ပါ</Button>
               <Button type="submit" disabled={saving}>{saving ? 'သိမ်းနေသည်...' : 'သိမ်းမည်'}</Button>
             </div>
           </form>

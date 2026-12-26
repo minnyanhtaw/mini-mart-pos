@@ -112,11 +112,26 @@ class SaleController extends Controller
             if ($saleDiscount > $subtotal) {
                 throw ValidationException::withMessages(['discount_amount' => ['လျှော့ဈေး စုစုပေါင်းထက် ပိုနေပါသည်']]);
             }
-            $taxAmount = $data['tax_amount'] ?? 0;
-            $grandTotal = $subtotal - $saleDiscount + $taxAmount;
-            $paidAmount = $data['paid_amount'] ?? (($data['payment_method'] ?? null) === 'credit' ? 0 : $grandTotal);
+            $grandTotal = $subtotal - $saleDiscount;
+            $splitPayments = $data['payments'] ?? null;
+            $appliedSplit = null;
+            if ($splitPayments !== null) {
+                $splitTotal = array_sum(array_column($splitPayments, 'amount'));
+                $paidAmount = $splitTotal;
+                $changeAmount = max(0, $splitTotal - $grandTotal);
+                $overpayment = $changeAmount;
+                $appliedSplit = $splitPayments;
+                for ($i = count($appliedSplit) - 1; $i >= 0 && $overpayment > 0; $i--) {
+                    $deduct = min((int) $appliedSplit[$i]['amount'], $overpayment);
+                    $appliedSplit[$i]['amount'] = (int) $appliedSplit[$i]['amount'] - $deduct;
+                    $overpayment -= $deduct;
+                }
+                $appliedSplit = array_values(array_filter($appliedSplit, fn ($p) => $p['amount'] > 0));
+            } else {
+                $paidAmount = $data['paid_amount'] ?? (($data['payment_method'] ?? null) === 'credit' ? 0 : $grandTotal);
+                $changeAmount = max(0, $paidAmount - $grandTotal);
+            }
             $dueAmount = max(0, $grandTotal - $paidAmount);
-            $changeAmount = max(0, $paidAmount - $grandTotal);
             $appliedPayment = min($paidAmount, $grandTotal);
 
             $customer = null;
@@ -140,7 +155,6 @@ class SaleController extends Controller
                 'status' => 'completed',
                 'subtotal' => $subtotal,
                 'discount_amount' => $saleDiscount,
-                'tax_amount' => $taxAmount,
                 'grand_total' => $grandTotal,
                 'paid_amount' => $appliedPayment,
                 'due_amount' => $dueAmount,
@@ -181,7 +195,19 @@ class SaleController extends Controller
                 ]);
             }
 
-            if ($appliedPayment > 0) {
+            if ($appliedSplit !== null) {
+                foreach ($appliedSplit as $payment) {
+                    Payment::create([
+                        'sale_id' => $sale->id,
+                        'customer_id' => $sale->customer_id,
+                        'user_id' => $request->user()->id,
+                        'amount' => $payment['amount'],
+                        'method' => $payment['method'],
+                        'type' => 'sale',
+                        'reference' => $sale->invoice_no,
+                    ]);
+                }
+            } elseif ($appliedPayment > 0) {
                 $method = $data['payment_method'] ?? 'cash';
                 Payment::create([
                     'sale_id' => $sale->id,
@@ -301,8 +327,10 @@ class SaleController extends Controller
             'customer_id' => ['nullable', 'exists:customers,id'],
             'payment_method' => ['nullable', 'string', 'in:cash,card,transfer,credit'],
             'discount_amount' => ['nullable', 'integer', 'min:0'],
-            'tax_amount' => ['nullable', 'integer', 'min:0'],
             'paid_amount' => ['nullable', 'integer', 'min:0'],
+            'payments' => ['nullable', 'array', 'min:1'],
+            'payments.*.method' => ['required', 'string', 'in:cash,card,transfer'],
+            'payments.*.amount' => ['required', 'integer', 'min:1'],
             'note' => ['nullable', 'string', 'max:1000'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.product_id' => ['required', 'exists:products,id'],

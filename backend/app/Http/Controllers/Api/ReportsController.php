@@ -24,7 +24,6 @@ class ReportsController extends Controller
         $salesQuery = Sale::query()->where('status', 'completed')->whereBetween('created_at', [$from, $to]);
         $salesTotal = (int) (clone $salesQuery)->sum('grand_total');
         $totalDiscount = (int) (clone $salesQuery)->sum('discount_amount');
-        $totalTax = (int) (clone $salesQuery)->sum('tax_amount');
         $saleCount = (clone $salesQuery)->count();
 
         $cogs = (int) SaleItem::query()
@@ -93,7 +92,6 @@ class ReportsController extends Controller
             'to' => $to->toDateString(),
             'sales_total' => $salesTotal,
             'total_discount' => $totalDiscount,
-            'total_tax' => $totalTax,
             'cogs' => $cogs,
             'gross_profit' => $grossProfit,
             'sale_count' => $saleCount,

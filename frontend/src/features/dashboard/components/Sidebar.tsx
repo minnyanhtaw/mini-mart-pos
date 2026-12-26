@@ -26,8 +26,8 @@ export function Sidebar({ open, collapsed, onClose, onToggleCollapse, onLogout }
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-4">
           <div className={`flex flex-col leading-tight ${collapsed ? 'lg:hidden' : ''}`}>
-            <p className="text-xl font-bold text-foreground">မီနီမတ်</p>
-            <p className="text-xs text-muted-foreground">ကုန်စုံဆိုင် POS စနစ်</p>
+            <p className="text-xl font-bold text-foreground">Mini Mart</p>
+            <p className="text-xs text-muted-foreground">POS System</p>
           </div>
           {collapsed && <div className="hidden lg:flex w-full justify-center"><span className="text-sm font-bold">MM</span></div>}
           <button type="button" onClick={onClose} aria-label="Close menu" className="p-1.5 text-muted-foreground hover:bg-muted lg:hidden"><X className="size-5" /></button>

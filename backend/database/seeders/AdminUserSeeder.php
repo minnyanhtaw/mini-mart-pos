@@ -12,8 +12,8 @@ class AdminUserSeeder extends Seeder
     public function run(): void
     {
         $admin = User::query()->updateOrCreate(
-            ['email' => 'admin@minimart.local'],
-            ['name' => 'စီမံအုပ်ချုပ်သူ', 'password' => Hash::make('password'), 'phone' => null, 'is_active' => true]
+            ['email' => 'admin@gmail.com'],
+            ['name' => 'Admin', 'password' => Hash::make('asdffdsa'), 'phone' => null, 'is_active' => true]
         );
         $admin->permissions()->sync(Permission::query()->pluck('id'));
     }

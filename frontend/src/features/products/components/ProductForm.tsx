@@ -57,6 +57,8 @@ function roundBaseCost(packCost: string, conversion: string): string {
   return String(Math.floor(cost / factor + 0.5))
 }
 
+const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျပ်`
+
 export function ProductForm({ initial, title, submitLabel, loading, onCancel, onSubmit }: { initial?: Partial<Product>; title: string; submitLabel: string; loading?: boolean; onCancel: () => void; onSubmit: (v: Values) => Promise<void> }) {
   const [categories, setCategories] = useState<{ id: number; name: string }[]>([])
   const [units, setUnits] = useState<{ id: number; name: string }[]>([])
@@ -75,6 +77,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   })
   const [stockUnitSelection, setStockUnitSelection] = useState<string>(() => defaultStockUnit(initialUnitRows(initial), initial?.unit_id ? String(initial.unit_id) : ''))
   const [stockUnitTouched, setStockUnitTouched] = useState(false)
+  const [minStockUnitId, setMinStockUnitId] = useState<string>(() => initial?.unit_id ? String(initial.unit_id) : (initial?.unit?.id ? String(initial.unit.id) : ''))
   const [stockQty, setStockQty] = useState('')
   const [stockCost, setStockCost] = useState('0')
   const [overrideBaseCost, setOverrideBaseCost] = useState(false)
@@ -114,6 +117,10 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const baseStock = stockQty === '' ? 0 : Math.floor(Number(stockQty) * conversion)
   const calculatedBaseCost = roundBaseCost(stockCost, String(conversion || 1))
   const effectiveBaseCost = overrideBaseCost ? (manualBaseCost === '' ? '0' : manualBaseCost) : calculatedBaseCost
+  const minStockUnit = stockOptions.some((o) => o.value === minStockUnitId) ? minStockUnitId : form.unit_id
+  const minStockConversion = minStockUnit === form.unit_id ? 1 : (cumulativeRowFactors(unitRows).get(minStockUnit) ?? 1)
+  const minStockUnitName = stockOptions.find((o) => o.value === minStockUnit)?.label ?? baseName
+  const minStockBase = form.min_stock === '' ? 0 : Math.floor(Number(form.min_stock) * minStockConversion)
 
   const set = (k: string, v: any) => {
     setForm((f) => ({ ...f, [k]: v }))
@@ -132,6 +139,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
     setUnitRows((rows) => rows.filter((r) => r.unit_id !== v))
     setStockUnitSelection(v)
     setStockUnitTouched(false)
+    setMinStockUnitId(v)
   }
 
   const deleteUnit = async (value: string) => {
@@ -188,7 +196,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             wholesale_price: Number(form.wholesale_price),
             stock: initial ? Number(initial.stock ?? 0) : baseStock,
             purchase_price: initial ? Number(initial.purchase_price ?? 0) : Number(effectiveBaseCost),
-            min_stock: Number(form.min_stock),
+            min_stock: minStockBase,
             ...(initial ? {} : {
               restock_unit_id: stockUnitId.startsWith('new:') ? stockUnitId.trim() : Number(stockUnitId),
               ...(stockCost === '' ? {} : { restock_cost: Number(stockCost) }),
@@ -232,14 +240,13 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             <div className="space-y-2"><Label>ဘားကုဒ်</Label><Input value={form.barcode} onChange={(e) => set('barcode', e.target.value)} /></div>
             <div className="space-y-2"><Label>ကုန်ပစ္စည်းကုဒ်</Label><Input value={initial?.sku ?? ''} readOnly disabled placeholder="အလိုအလျောက် ဖန်တီးပါမည်" /></div>
           </div>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label required>လက်လီဈေး ({baseName})</Label>
               <NumberInput min="0" value={form.selling_price} aria-invalid={!!errors.selling_price} onValueChange={(v) => set('selling_price', v)} />
               {errors.selling_price && <p className="text-xs text-destructive">လိုအပ်သည်</p>}
             </div>
             <div className="space-y-2"><Label>လက်ကားဈေး ({baseName})</Label><NumberInput min="0" value={form.wholesale_price} onValueChange={(v) => set('wholesale_price', v)} /></div>
-            <div className="space-y-2"><Label>အနည်းဆုံးလက်ကျန် ({baseName})</Label><NumberInput min="0" value={form.min_stock} onValueChange={(v) => set('min_stock', v)} /></div>
           </div>
           <div className="space-y-3 rounded-md border p-3">
             <div className="flex items-center justify-between">
@@ -274,6 +281,16 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
               })}
             {conversionError && <p className="text-xs text-destructive">ပြောင်းလဲနှုန်း ၁ နှင့်အထက် ဂဏန်းဖြစ်ရပါမည်</p>}
           </div>
+          <div className="space-y-2">
+            <Label>အနည်းဆုံးလက်ကျန်</Label>
+            <div className="grid gap-2 sm:grid-cols-[1fr_200px]">
+              <NumberInput min="0" value={form.min_stock} onValueChange={(v) => set('min_stock', v)} />
+              <SearchableSelect value={minStockUnit || form.unit_id} onChange={setMinStockUnitId} placeholder="ယူနစ်" options={stockOptions} />
+            </div>
+            {minStockUnit && minStockUnit !== form.unit_id && form.min_stock !== '' && (
+              <p className="text-xs text-muted-foreground">{form.min_stock} {minStockUnitName} × {minStockConversion} {baseName} = {minStockBase} {baseName}</p>
+            )}
+          </div>
           <div className="space-y-3 rounded-md border p-3">
             <Label>စတင်လက်ကျန် (Opening Stock)</Label>
             {initial ? (
@@ -298,8 +315,8 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                   </div>
                 </div>
                 <div className="space-y-1 rounded bg-muted/50 px-3 py-2 text-sm">
-                  <p>စုစုပေါင်း လက်ကျန် ({baseName}): <strong>{baseStock} {baseName}</strong>{!isBaseStockUnit && stockQty !== '' ? ` = ${stockQty} ${stockUnitName} × ${conversion || 1}` : ''}</p>
-                  <p>အခြေခံ ဝယ်ဈေး ({baseName}): <strong>{effectiveBaseCost}</strong>{!isBaseStockUnit ? ` = ${stockCost || 0} ÷ ${conversion || 1}` : ''}{overrideBaseCost ? ' (ကိုယ်တိုင် သတ်မှတ်)' : ''}</p>
+                  <p>စုစုပေါင်း လက်ကျန် ({baseName}): <strong>{baseStock} {baseName}</strong>{!isBaseStockUnit && stockQty !== '' ? ` = ${stockQty} ${stockUnitName} × ${conversion || 1} ${baseName}` : ''}</p>
+                  <p>အခြေခံ ဝယ်ဈေး ({baseName}): <strong>{money(effectiveBaseCost)}</strong>{!isBaseStockUnit ? ` = ${money(stockCost || 0)} / ၁ ${stockUnitName} ÷ ${conversion || 1} ${baseName}` : ''}{overrideBaseCost ? ' (ကိုယ်တိုင် သတ်မှတ်)' : ''}</p>
                 </div>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={overrideBaseCost} onChange={(e) => { setOverrideBaseCost(e.target.checked); if (e.target.checked) setManualBaseCost(calculatedBaseCost) }} />အခြေခံ ဝယ်ဈေးကို ကိုယ်တိုင် သတ်မှတ်မည်</label>
                 {overrideBaseCost && (

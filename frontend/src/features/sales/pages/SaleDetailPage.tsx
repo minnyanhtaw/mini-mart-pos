@@ -29,19 +29,19 @@ export function SaleDetailPage() {
 
   if (!sale) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
 
-  const method = sale.payments?.[0]?.method
+  const salePayments = (sale.payments ?? []).filter((p) => p.type === 'sale')
 
   return (
     <div className="space-y-5">
       <div className="print:hidden space-y-5">
         <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းအားများ', to: '/sales' }, { label: sale.invoice_no }]} />
-        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<Button onClick={() => window.print()}><Printer className="mr-1 size-4" />ပုံနှိပ်မည်</Button>} />
+        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<Button onClick={() => window.print()}><Printer className="mr-1 size-4" />Print</Button>} />
       </div>
 
       <div className="flex justify-center">
         <div className="voucher w-[80mm] bg-white p-[3mm] text-[11px] leading-snug text-black shadow-sm" style={{ fontFamily: '"Pyidaungsu", ui-monospace, monospace' }}>
           <div className="text-center">
-            <p className="text-sm font-bold">{shop.shop_name || 'မီနီမတ်'}</p>
+            <p className="text-sm font-bold">{shop.shop_name || 'Mini Mart'}</p>
             {shop.address && <p className="break-words">{shop.address}</p>}
             {shop.phone && <p>{shop.phone}</p>}
           </div>
@@ -83,17 +83,25 @@ export function SaleDetailPage() {
           <div className="space-y-0.5">
             <div className="flex justify-between"><span>စုစုပေါင်း</span><span>{money(sale.subtotal)}</span></div>
             {Number(sale.discount_amount) > 0 && <div className="flex justify-between"><span>လျှော့ဈေး</span><span>-{money(sale.discount_amount)}</span></div>}
-            {Number(sale.tax_amount) > 0 && <div className="flex justify-between"><span>အခွန်</span><span>{money(sale.tax_amount)}</span></div>}
             <div className="flex justify-between border-t border-dashed border-black pt-1 text-xs font-bold"><span>ပေးရငွေ</span><span>{money(sale.grand_total)}</span></div>
             <div className="flex justify-between"><span>ပေးထားငွေ</span><span>{money(sale.paid_amount)}</span></div>
             <div className="flex justify-between"><span>ကျန်ငွေ</span><span>{money(sale.due_amount)}</span></div>
-            <div className="flex justify-between"><span>ပြန်ငွေ</span><span>{money(sale.change_amount)}</span></div>
+            <div className="flex justify-between"><span>ပြန်အမ်းငွေ</span><span>{money(sale.change_amount)}</span></div>
           </div>
 
           <div className="my-2 border-t border-dashed border-black" />
 
           <div className="text-center text-[10px] space-y-1">
-            <p>ငွေပေးချေနည်း：{method ? paymentMethodLabel(method) : 'ငွေသား'}</p>
+            {salePayments.length > 1 ? (
+              <div className="space-y-0.5 text-start">
+                <p>ငွေပေးချေနည်း</p>
+                {salePayments.map((p) => (
+                  <div key={p.id} className="flex justify-between"><span>{paymentMethodLabel(p.method)}</span><span>{money(p.amount)}</span></div>
+                ))}
+              </div>
+            ) : (
+              <p>ငွေပေးချေနည်း：{salePayments[0] ? paymentMethodLabel(salePayments[0].method) : 'Cash'}</p>
+            )}
             {sale.note && <p className="break-words">မှတ်ချက်：{sale.note}</p>}
             {shop.receipt_footer && <p className="break-words">{shop.receipt_footer}</p>}
             <p>ကျေးဇူးတင်ပါသည်</p>

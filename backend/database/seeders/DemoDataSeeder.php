@@ -22,16 +22,15 @@ class DemoDataSeeder extends Seeder
 {
     public function run(): void
     {
-        $admin = User::query()->where('email', 'admin@minimart.local')->first();
+        $admin = User::query()->where('email', 'admin@gmail.com')->first();
         $adminId = $admin?->id;
 
         foreach ([
-            'shop_name' => 'မီနီမတ်',
+            'shop_name' => 'Mini Mart',
             'currency' => 'MMK',
             'phone' => '09-123-456-789',
             'address' => 'ရန်ကုန်မြို့၊ မြန်မာနိုင်ငံ',
             'allow_negative_stock' => '0',
-            'tax_rate' => '0',
             'receipt_footer' => 'ကျေးဇူးတင်ပါသည် · ပြန်လာမည်ဟု မျှော်လင့်ပါသည်',
         ] as $key => $value) {
             Setting::set($key, $value);
@@ -242,7 +241,6 @@ class DemoDataSeeder extends Seeder
                     'status' => 'completed',
                     'subtotal' => $subtotal,
                     'discount_amount' => 0,
-                    'tax_amount' => 0,
                     'grand_total' => $grandTotal,
                     'paid_amount' => $appliedPayment,
                     'due_amount' => $dueAmount,

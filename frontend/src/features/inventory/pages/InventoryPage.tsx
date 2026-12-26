@@ -205,8 +205,8 @@ export function InventoryPage() {
                         {stockBreakdown(p)}
                       </span>
                     </td>
-                    <td className="py-2 pr-3">{Number(p.min_stock).toLocaleString()}</td>
-                    <td className="py-2 pr-3">{money(p.purchase_price)}</td>
+                    <td className="py-2 pr-3">{Number(p.min_stock).toLocaleString()} {p.unit?.name ?? ''}</td>
+                    <td className="py-2 pr-3">{money(p.purchase_price)}{p.unit?.name ? ` / ၁ ${p.unit.name}` : ''}</td>
                     <td className="py-2 text-right">
                       <Button size="sm" variant="outline" onClick={() => openAdjust(p.id)}><SlidersHorizontal className="mr-1 size-3.5" />ပြင်မည်</Button>
                     </td>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Outlet, useNavigate } from 'react-router-dom'
 import { Menu } from 'lucide-react'
 import { Sidebar } from './Sidebar'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { clearSession } from '@/lib/auth'
 import { api } from '@/lib/api'
 
@@ -9,6 +10,7 @@ export function DashboardLayout() {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
+  const [logoutOpen, setLogoutOpen] = useState(false)
 
   useEffect(() => {
     const onResize = () => { if (window.innerWidth >= 1024) setOpen(false) }
@@ -17,7 +19,7 @@ export function DashboardLayout() {
   }, [])
 
   const onLogout = async () => {
-    if (!confirm('အကောင့်မှ ထွက်မလား?')) return
+    setLogoutOpen(false)
     try { await api.post('/logout') } catch {}
     clearSession()
     navigate('/login')
@@ -30,7 +32,7 @@ export function DashboardLayout() {
         collapsed={collapsed}
         onClose={() => setOpen(false)}
         onToggleCollapse={() => setCollapsed((v) => !v)}
-        onLogout={onLogout}
+        onLogout={() => setLogoutOpen(true)}
       />
       {!open && (
         <button
@@ -47,6 +49,7 @@ export function DashboardLayout() {
           <Outlet />
         </main>
       </div>
+      <ConfirmDialog open={logoutOpen} title="အကောင့်မှ ထွက်မလား?" description="ထွက်ပါက ပြန်လည်ဝင်ရောက်ရန် လိုအပ်ပါသည်။" confirmLabel="ထွက်မည်" destructive onOpenChange={setLogoutOpen} onConfirm={() => void onLogout()} />
     </div>
   )
 }

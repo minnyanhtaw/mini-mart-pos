@@ -140,7 +140,10 @@ class ProductController extends Controller
             $this->resolveUnits($data, $productUnits, $request->user()?->id);
             if ($image) {
                 if ($product->image_path) {
-                    Storage::disk(config('filesystems.default'))->delete($product->image_path);
+                    try {
+                        Storage::disk(config('filesystems.default'))->delete($product->image_path);
+                    } catch (\Throwable) {
+                    }
                 }
                 $data['image_path'] = $image->store('products', config('filesystems.default'));
             }

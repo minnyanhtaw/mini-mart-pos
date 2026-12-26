@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
 
 class SettingsController extends Controller
 {
-    private const KEYS = ['shop_name', 'currency', 'phone', 'address', 'allow_negative_stock', 'tax_rate', 'receipt_footer'];
+    private const KEYS = ['shop_name', 'currency', 'phone', 'address', 'allow_negative_stock', 'receipt_footer'];
 
     public function index(Request $request): JsonResponse
     {
