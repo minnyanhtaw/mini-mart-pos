@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 const ZOOM_FILE_NAME: &str = "zoom.json";
 pub const ZOOM_DEFAULT: f64 = 1.0;
-const ZOOM_MIN: f64 = 0.75;
-const ZOOM_MAX: f64 = 3.0;
+const ZOOM_MIN: f64 = 0.25;
+const ZOOM_MAX: f64 = 5.0;
 const ZOOM_STEP: f64 = 0.1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
