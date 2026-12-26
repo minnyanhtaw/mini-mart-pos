@@ -162,10 +162,11 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $sale = Invoke-LoopbackApi 'POST' $Port '/sales' @{
         items = @(@{ product_id = $product.id; unit_id = $unitId; quantity = 2; unit_price = 1000; discount_amount = 250 })
         discount_amount = 250
-        payments = @(@{ method = 'cash'; amount = 1500 }, @{ method = 'card'; amount = 500 })
+        payments = @(@{ method = 'cash'; amount = 1000 }, @{ method = 'card'; amount = 750 })
     } $token
     Assert ($sale.Status -eq 201 -and $sale.Data.invoice_no -like 'INV-*') "$Phase split payment sale failed: $($sale.Content)"
     Assert ([int]$sale.Data.change_amount -eq 250) "$Phase change amount mismatch: $($sale.Content)"
+    Assert ($sale.Data.payments.Count -eq 2) "$Phase split payments not applied: $($sale.Content)"
 
     $void = Invoke-LoopbackApi 'DELETE' $Port "/sales/$($sale.Data.id)" $null $token
     Assert ($void.Status -eq 200) "$Phase sale void failed: $($void.Content)"
