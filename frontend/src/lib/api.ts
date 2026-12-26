@@ -1,7 +1,7 @@
 import axios from 'axios'
 
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api/v1',
+  baseURL: window.desktop?.apiUrl || import.meta.env.VITE_API_URL || '/api/v1',
   headers: { Accept: 'application/json' },
 })
 
@@ -17,7 +17,8 @@ api.interceptors.response.use(
     if (err.response?.status === 401) {
       localStorage.removeItem('token')
       localStorage.removeItem('user')
-      if (window.location.pathname !== '/login') window.location.href = '/login'
+      if (window.location.protocol === 'file:') window.location.hash = '#/login'
+      else if (window.location.pathname !== '/login') window.location.href = '/login'
     }
     return Promise.reject(err)
   },
