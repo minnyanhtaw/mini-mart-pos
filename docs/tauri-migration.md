@@ -147,3 +147,75 @@ Status: implemented, Rust-tested (23 tests), Windows CI-verified (NSIS + MSI), `
 - macOS Tauri release build verified locally (`Mini Mart POS.app` + `Mini Mart POS_0.1.0_aarch64.dmg`) plus startup smoke test; no Xcode build.
 - Android/iOS not built/tested (Android SDK/NDK and Xcode unavailable locally).
 - Electron path remains preserved; no production cutover performed.
+
+## Diagnostic Build (Windows Black Screen Investigation)
+
+A diagnostic Windows build is available for investigating the black screen after login issue. It is built separately from the regular release and preserves the user's existing SQLite data.
+
+### Diagnostic configuration
+
+- `frontend/src-tauri/tauri.diagnostic.conf.json` — Separate Tauri config with `"devtools": true` enabled under `app.security`, making `Ctrl + Shift + I` / `F12` accessible in the packaged application.
+- Product name: "Mini Mart POS (Diagnostic)", version `0.1.0-diagnostic`, identifier `com.minimart.pos.diagnostic`.
+- Installs alongside the regular release (different identifier), so both can coexist.
+
+### Build
+
+On Windows, run from `frontend/`:
+
+```powershell
+npm run build:tauri:diagnostic
+```
+
+This produces:
+- `Mini.Mart.POS.Diagnostic_0.1.0_x64-setup.exe` (NSIS)
+- `Mini.Mart.POS.Diagnostic_0.1.0_x64_en-US.msi` (MSI)
+
+### Persistent logging
+
+Rust and frontend diagnostics write to:
+
+```
+%APPDATA%\com.minimart.pos\logs\app.log
+```
+
+Log categories captured:
+
+| Category | Description |
+|---|---|
+| `app` | Application startup steps, shutdown |
+| `api` | Local API initialization, API request/response logging (method, path, status, elapsed ms, error) |
+| `sqlite` | SQLite initialization success/failure |
+| `migration` | Database migration results |
+| `seed` | Seed results |
+| `react-error` | React Error Boundary captures with component stack |
+| `window-error` | `window.onerror` captures |
+| `unhandled-rejection` | Unhandled promise rejections |
+| `login` | Login failures |
+| `dashboard` | Dashboard load failures |
+| `api-error` | Failed API requests with HTTP status codes |
+| `api-contract` | Non-JSON API responses |
+| `logout` | Logout API failures |
+| `bootstrap` | Desktop API bootstrap failures |
+
+Sensitive data (passwords, bearer tokens, secrets, customer PII) is never logged.
+
+### Developer Tools
+
+DevTools are enabled via `"devtools": true` in `tauri.diagnostic.conf.json`. Open with `Ctrl + Shift + I` or `F12` in the packaged diagnostic application. This is **not** enabled in the regular production release.
+
+### Reproduction steps for black screen
+
+1. Install the diagnostic EXE or MSI.
+2. Launch Mini Mart POS Diagnostic.
+3. Open DevTools (`Ctrl + Shift + I`).
+4. Enter credentials and log in.
+5. Observe the dashboard: does it render? Does it disappear?
+6. Check DevTools Console for JavaScript errors.
+7. Check DevTools Network tab for failed API requests (status codes, response bodies).
+8. Check `%APPDATA%\com.minimart.pos\logs\app.log` for Rust-side logs (API startup, SQLite, migrations, request failures).
+9. Record the last successful step before the black screen.
+
+### Root cause status
+
+Not yet identified. The diagnostic build is the first step: enable DevTools, capture logs, reproduce on physical Windows hardware, and identify the exact failing component or request before implementing a targeted fix.
+

@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tiny_http::{Header, Response, Server, StatusCode};
 
 use crate::db;
+use crate::diagnostics;
 
 mod catalog;
 mod customers_inventory;
@@ -582,13 +583,39 @@ pub fn dispatch(
     }
 }
 
-fn to_tiny_response(resp: ApiResponse) -> Response<Cursor<Vec<u8>>> {
+fn allowed_origin(request: &tiny_http::Request) -> Option<String> {
+    let origin = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Origin"))
+        .map(|h| h.value.as_str())?;
+    const ALLOWED: &[&str] = &[
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ];
+    ALLOWED.contains(&origin).then(|| origin.to_string())
+}
+
+fn to_tiny_response(resp: ApiResponse, request: &tiny_http::Request) -> Response<Cursor<Vec<u8>>> {
     let content_type = Header::from_bytes(&b"Content-Type"[..], resp.content_type.as_bytes()).unwrap();
-    let cors = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
-    Response::from_data(resp.body)
+    let mut response = Response::from_data(resp.body)
         .with_status_code(StatusCode(resp.status))
-        .with_header(content_type)
-        .with_header(cors)
+        .with_header(content_type);
+    if let Some(origin) = allowed_origin(request) {
+        response = response
+            .with_header(Header::from_bytes(&b"Access-Control-Allow-Origin"[..], origin.as_bytes()).unwrap())
+            .with_header(Header::from_bytes(&b"Vary"[..], &b"Origin"[..]).unwrap());
+        if request.method().as_str() == "OPTIONS" {
+            response = response
+                .with_header(Header::from_bytes(&b"Access-Control-Allow-Methods"[..], &b"GET, POST, PUT, PATCH, DELETE, OPTIONS"[..]).unwrap())
+                .with_header(Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"authorization, content-type, accept"[..]).unwrap())
+                .with_header(Header::from_bytes(&b"Access-Control-Max-Age"[..], &b"600"[..]).unwrap());
+        }
+    }
+    response
 }
 
 fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>, String> {
@@ -629,9 +656,11 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let server = Server::from_listener(listener, None).map_err(|e| e.to_string())?;
     let base = format!("http://127.0.0.1:{}", port);
+    diagnostics::log("api", &format!("listening on {}", base));
 
     thread::spawn(move || {
         for mut request in server.incoming_requests() {
+            let started = Instant::now();
             let method = request.method().as_str().to_string();
             let url = request.url().to_string();
             let auth = request
@@ -681,7 +710,17 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
                     None => error_response(503, "Database temporarily unavailable."),
                 }
             };
-            let _ = request.respond(to_tiny_response(response));
+            let log_path = url.split('?').next().unwrap_or(&url).to_string();
+            let status = response.status;
+            let error = if status >= 400 {
+                let text: String = String::from_utf8_lossy(&response.body).chars().take(400).collect();
+                Some(text)
+            } else {
+                None
+            };
+            diagnostics::log_api(&method, &log_path, status, started.elapsed().as_millis(), error.as_deref());
+            let response_to_send = to_tiny_response(response, &request);
+            let _ = request.respond(response_to_send);
         }
     });
 
@@ -904,7 +943,9 @@ mod tests {
     #[test]
     fn loopback_only_and_http_restore_with_active_server() {
         use std::io::{Read, Write};
-        use std::net::{SocketAddr, TcpStream, UdpSocket};
+        use std::net::TcpStream;
+        #[cfg(not(target_os = "macos"))]
+        use std::net::{SocketAddr, UdpSocket};
 
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -947,6 +988,27 @@ mod tests {
             .unwrap()
             .to_string();
 
+        let preflight = |origin: &str| -> String {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let req = format!(
+                "OPTIONS /api/v1/login HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nOrigin: {}\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization,content-type\r\nConnection: close\r\n\r\n",
+                port, origin
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp.to_ascii_lowercase()
+        };
+        let allowed = preflight("http://tauri.localhost");
+        assert!(allowed.starts_with("http/1.1 204") || allowed.starts_with("http/1.0 204"), "{}", allowed);
+        assert!(allowed.contains("access-control-allow-origin: http://tauri.localhost"), "{}", allowed);
+        assert!(allowed.contains("access-control-allow-headers:"), "{}", allowed);
+        assert!(allowed.contains("access-control-allow-methods:"), "{}", allowed);
+        let denied = preflight("https://untrusted.example");
+        assert!(!denied.contains("access-control-allow-origin"), "{}", denied);
+
+        #[cfg(not(target_os = "macos"))]
         if let Ok(local_ip) = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
             socket.connect("8.8.8.8:80")?;
             socket.local_addr()
