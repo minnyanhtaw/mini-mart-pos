@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::diagnostics;
 use rusqlite::Connection;
 
 fn now_secs() -> u64 {
@@ -126,15 +124,8 @@ pub fn initialize(db_path: &Path, backup_dir: &Path) -> Result<Connection, Strin
     if !pending.is_empty() {
         let _ = backup_db(db_path, backup_dir, "before-migration")?;
     }
-    let migration_result = run_migrations(&mut conn);
-    match &migration_result {
-        Ok(applied) => diagnostics::log_migration(*applied, Ok(())),
-        Err(e) => diagnostics::log_migration(0, Err(e.clone())),
-    }
-    migration_result?;
-    let seed_result = seed::seed_if_empty(&mut conn);
-    diagnostics::log_seed(seed_result.clone());
-    seed_result?;
+    run_migrations(&mut conn)?;
+    seed::seed_if_empty(&mut conn)?;
     Ok(conn)
 }
 

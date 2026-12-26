@@ -84,7 +84,11 @@ pub fn run() {
 
             let conn_result = db::initialize(&db_path, &backup_dir);
             match &conn_result {
-                Ok(_) => diagnostics::log_sqlite(true, "initialization", None),
+                Ok(_) => {
+                    diagnostics::log_sqlite(true, "initialization", None);
+                    diagnostics::log_migration(0, Ok(()));
+                    diagnostics::log_seed(Ok(false));
+                }
                 Err(e) => diagnostics::log_sqlite(false, "initialization", Some(&e.to_string())),
             }
             let _conn = conn_result.map_err(|e| e.to_string())?;
