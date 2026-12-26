@@ -1,0 +1,57 @@
+name: Diagnose Tauri Windows UI
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to diagnose
+        required: true
+        default: tauri-win-ci-51940747758
+
+jobs:
+  diagnose:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download and install packaged NSIS app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ inputs.release_tag }}'
+          $asset = 'Mini.Mart.POS_0.1.0_x64-setup.exe'
+          $url = "https://github.com/minnyanhtaw/mini-mart-pos/releases/download/$tag/$asset"
+          $installer = Join-Path $env:TEMP 'diagnose-setup.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dir") -Wait -PassThru
+          Write-Host "Installer exit: $($proc.ExitCode), dir: $dir"
+          Get-ChildItem $dir | Select-Object -ExpandProperty Name
+      - name: Install playwright-core
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:TEMP 'tauri-ui-diag'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          npm install --prefix $dir playwright-core
+      - name: Launch packaged app and capture login-to-dashboard diagnostics
+        shell: pwsh
+        env:
+          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222 --remote-allow-origins=*'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
+          $exe = Join-Path $dir 'mini-mart-pos.exe'
+          $app = Start-Process -FilePath $exe -PassThru
+          Write-Host "Launched PID $($app.Id)"
+          try {
+            $nodeDir = Join-Path $env:TEMP 'tauri-ui-diag'
+            $env:NODE_PATH = Join-Path $nodeDir 'node_modules'
+            $env:SCREENSHOT_PATH = Join-Path $env:TEMP 'diagnose-after-login.png'
+            node ./scripts/diagnose-tauri-windows-ui.mjs
+          } finally {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          }
