@@ -1,4 +1,4 @@
-# Tauri 2 Migration (Phase 2B in progress)
+# Tauri 2 Migration (Windows CI verified)
 
 ## Architecture decision
 
@@ -17,7 +17,7 @@
 
 ## Endpoint parity checklist (Laravel `/api/v1`)
 
-Status: implemented and Rust-tested (Phase 2B steps 1-6), `n/a` for web-only routes not used by app.
+Status: implemented, Rust-tested (23 tests), Windows CI-verified (NSIS + MSI), `n/a` for web-only routes not used by app.
 
 - [x] POST `/login` (public) - auth + token/session, login history
 - [x] POST `/logout` (auth)
@@ -128,10 +128,22 @@ Status: implemented and Rust-tested (Phase 2B steps 1-6), `n/a` for web-only rou
 - `frontend/src-tauri/tauri.conf.json`: NSIS `currentUser` with `startMenuFolder: "Mini Mart POS"` and `webviewInstallMode: downloadBootstrapper` (`silent: true`).
 - `frontend/src-tauri/src/api/mod.rs` + `lib.rs`: active API `suspend`/`resume`/`restore_database` to release the live SQLite connection before replacing the DB file on Windows.
 - Added loopback-only + active-server restore test (`api::tests::loopback_only_and_http_restore_with_active_server`) and restart/upgrade/restore persistence test (`db::tests::fresh_install_restart_upgrade_and_restore_preserve_data`): 23 Rust tests passed, frontend checks/build passed.
-- Added `.github/workflows/build-tauri-windows.yml` and `scripts/verify-tauri-windows.ps1` for Windows `.exe`/`.msi` build, offline bundle audit, fresh install/restart/upgrade/uninstall/reinstall regression; CI execution pending.
+- Added `.github/workflows/build-tauri-windows.yml` and `scripts/verify-tauri-windows.ps1` for Windows `.exe`/`.msi` build, offline bundle audit, and NSIS + MSI installer regression.
+
+## Phase 2C Windows CI results (2026-12-26)
+
+- Branch `tauri/windows-ci`, commit `9f31058`, workflow run `51940747758` on `windows-latest`: all steps passed.
+- `cargo test --manifest-path frontend/src-tauri/Cargo.toml`: 23 passed, 0 failed.
+- `npx tsc -b && npm run lint && npm run build`: passed (warnings only).
+- Static offline bundle audit of `frontend/dist`: passed (no Google Fonts, Laravel API, or `localhost:8000`/`127.0.0.1:8000` URLs).
+- Built `Mini Mart POS_0.1.0_x64-setup.exe` (3.27 MiB, NSIS current-user) and `Mini Mart POS_0.1.0_x64_en-US.msi` (4.47 MiB).
+- Both NSIS and MSI installer regressions passed: fresh install, loopback-only listener (`127.0.0.1`), login/permissions, dashboard/reports/settings receipt, barcode lookup, category/brand/product create, multipart product image upload and `/storage/*`, split payment sale with overpay/change, sale void/stock restore, credit sale and customer repayment, SQLite DB under `%APPDATA%\com.minimart.pos`, restart/upgrade data persistence, uninstall preserving DB, reinstall preserving data, and offline simulation via unreachable proxy env.
+- Release: https://github.com/minnyanhtaw/mini-mart-pos/releases/tag/tauri-win-ci-51940747758
+- Assets: `Mini.Mart.POS_0.1.0_x64-setup.exe` (3,426,694 bytes), `Mini.Mart.POS_0.1.0_x64_en-US.msi` (4,689,920 bytes).
 
 ## Not completed / not claimed
 
-- Tauri macOS release build verified locally (`Mini Mart POS.app` + `Mini Mart POS_0.1.0_aarch64.dmg`), plus startup smoke test (seeded SQLite + loopback `/api/v1/login`); Windows Tauri build and desktop POS regression testing still pending CI run.
+- Physical disconnect (unplugged network adapter) not tested; Windows CI used unreachable proxy env + static offline bundle audit. WebView2 `downloadBootstrapper` may require internet on first install if WebView2 runtime is absent; post-install operation is local-only.
+- macOS Tauri release build verified locally (`Mini Mart POS.app` + `Mini Mart POS_0.1.0_aarch64.dmg`) plus startup smoke test; no Xcode build.
 - Android/iOS not built/tested (Android SDK/NDK and Xcode unavailable locally).
-- Offline POS workflows not tested on a Windows machine yet; installer regression script pending Windows CI execution.
+- Electron path remains preserved; no production cutover performed.
