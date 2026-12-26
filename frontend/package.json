@@ -15,7 +15,7 @@
     "tauri": "tauri",
     "dev:tauri": "tauri dev",
     "build:tauri": "tauri build",
-    "build:tauri:diagnostic": "tauri build --config tauri.diagnostic.conf.json"
+    "build:tauri:diagnostic": "tauri build --config src-tauri/tauri.diagnostic.conf.json"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
