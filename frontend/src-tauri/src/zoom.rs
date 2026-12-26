@@ -62,7 +62,7 @@ mod tests {
 
     #[test]
     fn zoom_levels_clamp_to_valid_range() {
-        assert_eq!(clamp_zoom(0.5), ZOOM_MIN);
+        assert_eq!(clamp_zoom(0.1), ZOOM_MIN);
         assert_eq!(clamp_zoom(5.0), ZOOM_MAX);
         assert_eq!(clamp_zoom(1.0), ZOOM_DEFAULT);
     }
