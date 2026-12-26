@@ -7,8 +7,8 @@ export const api = axios.create({
   headers: { Accept: 'application/json' },
 })
 
-export function resolveImageUrl(url?: string | null): string | null {
-  if (!url) return null
+export function resolveImageUrl(url?: string | null): string {
+  if (!url) return ''
   if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('tauri:') || url.startsWith('blob:')) return url
   const base = api.defaults.baseURL || ''
   return base.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '')
