@@ -27,19 +27,30 @@ page.on('requestfailed', (req) => {
   console.log(`[requestfailed] ${req.method()} ${req.url()} ${req.failure()?.errorText || ''}`)
 })
 page.on('response', async (res) => {
-  if (res.ok()) return
+  if (!res.url().includes('/api/v1')) return
   let body = ''
-  try { body = (await res.text()).slice(0, 1000) } catch {}
-  console.log(`[http ${res.status()}] ${res.request().method()} ${res.url()} ${body}`)
+  try { body = (await res.text()).slice(0, 500) } catch {}
+  console.log(`[api ${res.status()}] ${res.request().method()} ${res.url()} content-type=${res.headers()['content-type'] || ''} body=${body}`)
 })
 
 await page.waitForSelector('#email', { timeout: 30000 })
-console.log('[before]', JSON.stringify(await page.evaluate(() => ({
-  url: location.href,
-  protocol: location.protocol,
-  desktopApiUrl: window.desktop?.apiUrl ?? null,
-  localStorage: { ...localStorage },
-}))))
+console.log('[before]', JSON.stringify(await page.evaluate(async () => {
+  let bootstrap = null
+  let bootstrapError = null
+  try {
+    bootstrap = await window.__TAURI_INTERNALS__.invoke('desktop_bootstrap')
+  } catch (e) {
+    bootstrapError = String(e)
+  }
+  return {
+    url: location.href,
+    protocol: location.protocol,
+    desktopApiUrl: window.desktop?.apiUrl ?? null,
+    bootstrap,
+    bootstrapError,
+    localStorage: { ...localStorage },
+  }
+})))
 
 await page.fill('#email', 'admin@gmail.com')
 await page.fill('#password', 'asdffdsa')
@@ -53,4 +64,5 @@ console.log('[after]', JSON.stringify(await page.evaluate(() => ({
   localStorage: { ...localStorage },
 }))))
 await page.screenshot({ path: process.env.SCREENSHOT_PATH || 'diagnose-after-login.png', fullPage: false })
+await browser.close()
 console.log('[done]')
