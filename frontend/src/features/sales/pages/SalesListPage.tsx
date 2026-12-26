@@ -17,7 +17,7 @@ import { useSales, paymentStatusLabel, type Sale } from '../hooks/useSales'
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
 export function SalesListPage() {
-  const { items, loading, search, setSearch, paymentStatus, setPaymentStatus, sort, dir, toggleSort, setPage, meta, load } = useSales()
+  const { items, loading, search, setSearch, paymentStatus, setPaymentStatus, saleType, setSaleType, sort, dir, toggleSort, setPage, meta, load } = useSales()
   const [target, setTarget] = useState<Sale | null>(null)
 
   const onDelete = async () => {
@@ -34,6 +34,7 @@ export function SalesListPage() {
         <CardContent className="space-y-4 pt-6">
           <ListToolbar search={search} onSearchChange={setSearch} placeholder="ဘောက်ချာ/ဖောက်သည် ရှာဖွေရန်...">
             <SearchableSelect className="w-48" value={paymentStatus} onChange={setPaymentStatus} placeholder="ငွေပေးချေမှုအားလုံး" options={[{ value: '', label: 'ငွေပေးချေမှုအားလုံး' }, { value: 'paid', label: 'ပေးဆပ်ပြီး' }, { value: 'due', label: 'ကျန်ငွေရှိ' }]} />
+            <SearchableSelect className="w-40" value={saleType} onChange={setSaleType} placeholder="ရောင်းအမျိုးအစားအားလုံး" options={[{ value: '', label: 'ရောင်းအမျိုးအစားအားလုံး' }, { value: 'retail', label: 'လက်လီ' }, { value: 'wholesale', label: 'လက်ကား' }]} />
           </ListToolbar>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

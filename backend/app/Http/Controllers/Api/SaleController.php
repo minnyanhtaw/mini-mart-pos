@@ -37,6 +37,9 @@ class SaleController extends Controller
         if ($request->filled('customer_id')) {
             $q->where('customer_id', $request->integer('customer_id'));
         }
+        if ($request->filled('sale_type')) {
+            $q->where('sale_type', $request->string('sale_type'));
+        }
         if ($request->filled('date_from')) {
             $q->whereDate('created_at', '>=', $request->string('date_from'));
         }
