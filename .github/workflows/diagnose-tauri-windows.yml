@@ -20,13 +20,18 @@ jobs:
           node-version: 22
       - name: Download and install packaged NSIS app
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = '${{ inputs.release_tag }}'
-          $asset = 'Mini.Mart.POS_0.1.0_x64-setup.exe'
-          $url = "https://github.com/minnyanhtaw/mini-mart-pos/releases/download/$tag/$asset"
+          if (-not $tag) { $tag = 'tauri-win-ci-51940747758' }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'tauri-diagnostics' }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/tags/$tag" -Headers ($headers + @{ Accept = 'application/vnd.github+json' })
+          $asset = $release.assets | Where-Object { $_.name -eq 'Mini.Mart.POS_0.1.0_x64-setup.exe' } | Select-Object -First 1
+          if (-not $asset) { throw 'NSIS asset not found in release' }
           $installer = Join-Path $env:TEMP 'diagnose-setup.exe'
-          Invoke-WebRequest -Uri $url -OutFile $installer
+          Invoke-WebRequest -Uri $asset.url -Headers ($headers + @{ Accept = 'application/octet-stream' }) -OutFile $installer
           $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
           if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
           $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$dir") -Wait -PassThru
@@ -51,9 +56,10 @@ jobs:
           Write-Host "Launched PID $($app.Id)"
           try {
             $nodeDir = Join-Path $env:TEMP 'tauri-ui-diag'
-            $env:NODE_PATH = Join-Path $nodeDir 'node_modules'
+            Copy-Item './scripts/diagnose-tauri-windows-ui.mjs' (Join-Path $nodeDir 'diagnose.mjs') -Force
             $env:SCREENSHOT_PATH = Join-Path $env:TEMP 'diagnose-after-login.png'
-            node ./scripts/diagnose-tauri-windows-ui.mjs
+            Push-Location $nodeDir
+            try { node ./diagnose.mjs } finally { Pop-Location }
           } finally {
             Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           }
