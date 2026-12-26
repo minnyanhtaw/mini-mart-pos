@@ -12,7 +12,7 @@ class Sale extends Model
     use HasAuditUsers;
 
     protected $fillable = [
-        'created_by', 'updated_by', 'invoice_no', 'customer_id', 'user_id', 'status',
+        'created_by', 'updated_by', 'invoice_no', 'customer_id', 'user_id', 'status', 'sale_type',
         'subtotal', 'discount_amount', 'discount_type', 'discount_value',
         'grand_total', 'paid_amount', 'due_amount', 'change_amount', 'payment_status', 'note', 'held_at',
     ];

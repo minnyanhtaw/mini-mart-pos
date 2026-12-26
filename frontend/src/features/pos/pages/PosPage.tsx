@@ -17,16 +17,23 @@ import { conversionForUnit, stockBreakdown, type Product } from '@/features/prod
 import { paymentMethods } from '@/features/sales/hooks/useSales'
 import type { Customer } from '@/features/customers/hooks/useCustomers'
 
-type UnitOption = { unit_id: number; unit_name: string; selling_price: number; conversion: number }
+type UnitOption = { unit_id: number; unit_name: string; selling_price: number; wholesale_price: number | null; conversion: number }
 type CartLine = { key: string; product: Product; option: UnitOption; quantity: number }
 
 const money = (n: number | string) => Number(n).toLocaleString() + ' ကျပ်'
+
+const appliedPrice = (opt: UnitOption, saleType: 'retail' | 'wholesale') => {
+  if (saleType === 'wholesale' && opt.wholesale_price && opt.wholesale_price > 0) return opt.wholesale_price
+  return opt.selling_price
+}
+const isWholesaleFallback = (opt: UnitOption) => !opt.wholesale_price || opt.wholesale_price <= 0
 
 const unitOptions = (p: Product): UnitOption[] => {
   const base: UnitOption = {
     unit_id: Number(p.unit_id ?? p.unit?.id ?? 0),
     unit_name: p.unit?.name ?? '',
     selling_price: Number(p.selling_price),
+    wholesale_price: p.wholesale_price ? Number(p.wholesale_price) : null,
     conversion: 1,
   }
   const extras = (p.product_units ?? [])
@@ -35,6 +42,7 @@ const unitOptions = (p: Product): UnitOption[] => {
       unit_id: Number(u.unit_id),
       unit_name: u.unit?.name ?? '',
       selling_price: Number(u.selling_price ?? p.selling_price),
+      wholesale_price: u.wholesale_price != null ? Number(u.wholesale_price) : (p.wholesale_price ? Number(p.wholesale_price) : null),
       conversion: conversionForUnit(p, u.unit_id),
     }))
   return [base, ...extras]
@@ -49,6 +57,7 @@ export function PosPage() {
   const [loadingProducts, setLoadingProducts] = useState(false)
   const [customers, setCustomers] = useState<Customer[]>([])
   const [cart, setCart] = useState<CartLine[]>([])
+  const [saleType, setSaleType] = useState<'retail' | 'wholesale'>('retail')
   const [checkoutOpen, setCheckoutOpen] = useState(false)
   const [customerId, setCustomerId] = useState('')
   const [discount, setDiscount] = useState('0')
@@ -192,7 +201,7 @@ export function PosPage() {
     focusSearch()
   }
 
-  const subtotal = useMemo(() => cart.reduce((sum, l) => sum + l.option.selling_price * l.quantity, 0), [cart])
+  const subtotal = useMemo(() => cart.reduce((sum, l) => sum + appliedPrice(l.option, saleType) * l.quantity, 0), [cart, saleType])
   const discountAmount = Math.max(0, Number(discount || 0))
   const grandTotal = Math.max(0, subtotal - Math.min(discountAmount, subtotal))
   const splitPaidAmount = splitEnabled
@@ -240,11 +249,12 @@ export function PosPage() {
         discount_amount: discountAmount,
         paid_amount: paidAmount,
         note: note.trim() || null,
+        sale_type: saleType,
         items: cart.map((l) => ({
           product_id: l.product.id,
           unit_id: l.option.unit_id,
           quantity: l.quantity,
-          unit_price: l.option.selling_price,
+          unit_price: appliedPrice(l.option, saleType),
         })),
       }
       if (splitEnabled) {
@@ -335,7 +345,7 @@ export function PosPage() {
         </Card>
 
         <Card className="h-fit">
-          <CardHeader className="pb-3"><CardTitle>ရောင်းချစာရင်း</CardTitle></CardHeader>
+          <CardHeader className="pb-3 flex flex-row items-center justify-between"><CardTitle>ရောင်းချစာရင်း</CardTitle><div className="flex gap-1"><Button size="sm" variant={saleType === 'retail' ? 'default' : 'outline'} onClick={() => setSaleType('retail')}>လက်လီ</Button><Button size="sm" variant={saleType === 'wholesale' ? 'default' : 'outline'} onClick={() => setSaleType('wholesale')}>လက်ကား</Button></div></CardHeader>
           <CardContent className="space-y-4">
             <div className="max-h-72 space-y-2 overflow-y-auto">
               {cart.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">ပစ္စည်း မရွေးချယ်ရသေးပါ</p>}
@@ -346,7 +356,8 @@ export function PosPage() {
                     <div className="flex items-center gap-2">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{l.product.name}</p>
-                        <p className="text-xs text-muted-foreground">{money(l.option.selling_price)}{l.option.unit_name ? ` / ${l.option.unit_name}` : ''}{l.option.conversion > 1 ? ` (=${l.option.conversion} ${l.product.unit?.name ?? ''})` : ''}</p>
+                        <p className="text-xs text-muted-foreground">{money(appliedPrice(l.option, saleType))}{l.option.unit_name ? ` / ${l.option.unit_name}` : ''}{l.option.conversion > 1 ? ` (=${l.option.conversion} ${l.product.unit?.name ?? ''})` : ''}</p>
+                        {saleType === 'wholesale' && isWholesaleFallback(l.option) && <p className="text-xs text-amber-600">လက်ကားဈေး မသတ်မှတ်ရသေးပါ။ လက်လီဈေးဖြင့် တွက်ချက်ထားပါသည်။</p>}
                       </div>
                       <div className="flex items-center gap-1">
                         <Button type="button" size="icon" variant="outline" className="size-8" onClick={() => changeQty(l.key, -1)}><Minus className="size-3.5" /></Button>
