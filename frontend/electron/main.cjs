@@ -13,7 +13,10 @@ const healthUrl = `${desktopApiBase}/up`
 const resourcesDir = app.isPackaged
   ? process.resourcesPath
   : path.join(__dirname, '../resources/win')
-const phpExe = path.join(resourcesDir, 'php', process.platform === 'win32' ? 'php.exe' : 'php')
+const phpDir = path.join(resourcesDir, 'php')
+const phpExe = path.join(phpDir, process.platform === 'win32' ? 'php.exe' : 'php')
+const phpIni = path.join(phpDir, 'php.ini')
+const phpExtDir = path.join(phpDir, 'ext')
 const backendDir = path.join(resourcesDir, 'backend')
 const setupScript = path.join(resourcesDir, 'scripts', 'setup-windows.bat')
 const envFile = path.join(app.getPath('userData'), 'desktop-env.json')
@@ -71,10 +74,14 @@ function runWindowsSetup(env) {
   })
 }
 
+function phpArgs(args) {
+  return ['-n', '-c', phpIni, '-d', `extension_dir=${phpExtDir}`, ...args]
+}
+
 function startPhpServer(env) {
-  phpServer = spawn(phpExe, ['artisan', 'serve', '--host=127.0.0.1', `--port=${desktopPort}`], {
+  phpServer = spawn(phpExe, phpArgs(['artisan', 'serve', '--host=127.0.0.1', `--port=${desktopPort}`]), {
     cwd: backendDir,
-    env: { ...process.env, ...env },
+    env: { ...process.env, ...env, PHP_INI_SCAN_DIR: '' },
     windowsHide: true,
     stdio: 'ignore',
   })

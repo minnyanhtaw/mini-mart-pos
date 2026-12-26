@@ -31,7 +31,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const Router = window.location.protocol === 'file:' ? HashRouter : BrowserRouter
+  const isDesktopShell = window.location.protocol === 'file:' || window.location.protocol === 'tauri:'
+  const Router = isDesktopShell ? HashRouter : BrowserRouter
   return (
     <Router>
       <Routes>

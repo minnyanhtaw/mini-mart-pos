@@ -1,0 +1,207 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Installer,
+    [string]$InstallDir = (Join-Path $env:TEMP 'mini-mart-tauri-ci')
+)
+
+$ErrorActionPreference = 'Stop'
+$env:HTTP_PROXY = 'http://127.0.0.1:9'
+$env:HTTPS_PROXY = 'http://127.0.0.1:9'
+$env:ALL_PROXY = 'http://127.0.0.1:9'
+$env:NO_PROXY = '127.0.0.1,localhost'
+
+$appData = Join-Path $env:APPDATA 'com.minimart.pos'
+$dbFile = Join-Path $appData 'mini-mart-pos.sqlite'
+$backupDir = Join-Path $appData 'backups'
+
+function Assert([bool]$Condition, [string]$Message) {
+    if (-not $Condition) { throw $Message }
+}
+
+function Invoke-LoopbackApi([string]$Method, [int]$Port, [string]$Path, $Body = $null, [string]$Token = $null) {
+    $headers = @{}
+    if ($Token) { $headers.Authorization = "Bearer $Token" }
+    $request = @{
+        Method = $Method
+        Uri = "http://127.0.0.1:$Port/api/v1$Path"
+        Headers = $headers
+        TimeoutSec = 15
+        NoProxy = $true
+        UseBasicParsing = $true
+    }
+    if ($null -ne $Body) {
+        $request.ContentType = 'application/json'
+        $request.Body = ($Body | ConvertTo-Json -Depth 12 -Compress)
+    }
+    $response = Invoke-WebRequest @request
+    return @{
+        Status = [int]$response.StatusCode
+        Content = $response.Content
+        Data = ($response.Content | ConvertFrom-Json)
+    }
+}
+
+function Start-DesktopApp([string]$Exe, [string]$LogPrefix) {
+    $outLog = "$LogPrefix.stdout.log"
+    $errLog = "$LogPrefix.stderr.log"
+    $proc = Start-Process -FilePath $Exe -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline) {
+        if ($proc.HasExited) {
+            throw "App exited before binding port (code $($proc.ExitCode)); stderr: $(Get-Content $errLog -Raw)"
+        }
+        $listener = Get-NetTCPConnection -OwningProcess $proc.Id -State Listen -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalAddress -eq '127.0.0.1' } |
+            Select-Object -First 1
+        if ($listener) {
+            $external = Get-NetTCPConnection -OwningProcess $proc.Id -State Listen -ErrorAction SilentlyContinue |
+                Where-Object { $_.LocalAddress -ne '127.0.0.1' }
+            Assert ($null -eq $external) 'App bound a non-loopback address'
+            return @{ Process = $proc; Port = [int]$listener.LocalPort; OutLog = $outLog; ErrLog = $errLog }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    throw "Timed out waiting for loopback listener; stderr: $(Get-Content $errLog -Raw)"
+}
+
+function Stop-DesktopApp($Process) {
+    if (-not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -Force
+        $Process.WaitForExit(15000) | Out-Null
+    }
+}
+
+function Install-App([string]$Path, [string]$Target) {
+    $proc = Start-Process -FilePath $Path -ArgumentList @('/S', "/D=$Target") -Wait -PassThru
+    Assert ($proc.ExitCode -eq 0) "Installer failed with exit code $($proc.ExitCode): $Path"
+    Assert (Test-Path (Join-Path $Target 'Mini Mart POS.exe')) 'Installed executable missing'
+}
+
+function Invoke-PosChecks([int]$Port, [string]$Phase) {
+    $login = Invoke-LoopbackApi 'POST' $Port '/login' @{ email = 'admin@gmail.com'; password = 'asdffdsa' }
+    Assert ($login.Status -eq 200 -and $login.Data.token) "$Phase login failed"
+    $token = $login.Data.token
+
+    $me = Invoke-LoopbackApi 'GET' $Port '/me' $null $token
+    Assert ($me.Data.user.email -eq 'admin@gmail.com') "$Phase /me mismatch"
+    Assert ($me.Data.user.permissions.Count -eq 8) "$Phase permissions mismatch"
+
+    foreach ($endpoint in @('/dashboard', '/reports/summary', '/settings/receipt', '/users/permissions', '/customers?page=1', '/inventory', '/stock-movements', '/units', '/categories')) {
+        $res = Invoke-LoopbackApi 'GET' $Port $endpoint $null $token
+        Assert ($res.Status -eq 200) "$Phase GET $endpoint failed with $($res.Status)"
+    }
+
+    $receipt = Invoke-LoopbackApi 'GET' $Port '/settings/receipt' $null $token
+    Assert ($receipt.Data.data.shop_name -eq 'Mini Mart') "$Phase receipt shop name mismatch"
+
+    $barcode = Invoke-LoopbackApi 'GET' $Port '/products-barcode/885000000001' $null $token
+    Assert ($barcode.Status -eq 200 -and $barcode.Data.id) "$Phase barcode lookup failed"
+    Assert ($barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
+
+    $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase" } $token
+    Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
+    $brand = Invoke-LoopbackApi 'POST' $Port '/brands' @{ name = "CI Brand $Phase" } $token
+    Assert ($brand.Status -eq 201 -and $brand.Data.id) "$Phase brand create failed: $($brand.Content)"
+    $units = Invoke-LoopbackApi 'GET' $Port '/units' $null $token
+    $unitId = [int]($units.Data | Select-Object -First 1).id
+    Assert ($unitId -gt 0) "$Phase no units seeded"
+
+    $boundary = '----MiniMartCIBoundary'
+    $png = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==')
+    $fields = @{
+        name = "CI Product $Phase"
+        unit_id = "$unitId"
+        purchase_price = '100'
+        selling_price = '1000'
+        stock = '10'
+        min_stock = '2'
+        category_id = "$($category.Data.id)"
+        brand_id = "$($brand.Data.id)"
+        barcode = "8859990000$($Phase.Length)"
+    }
+    $parts = [System.Collections.Generic.List[byte]]::new()
+    foreach ($key in $fields.Keys) {
+        $part = "--$boundary`r`nContent-Disposition: form-data; name=`"$key`"`r`n`r`n$($fields[$key])`r`n"
+        $parts.AddRange([System.Text.Encoding]::UTF8.GetBytes($part))
+    }
+    $head = "--$boundary`r`nContent-Disposition: form-data; name=`"image`"; filename=`"ci.png`"`r`nContent-Type: image/png`r`n`r`n"
+    $tail = "`r`n--$boundary--`r`n"
+    $parts.AddRange([System.Text.Encoding]::UTF8.GetBytes($head))
+    $parts.AddRange($png)
+    $parts.AddRange([System.Text.Encoding]::UTF8.GetBytes($tail))
+    $form = @{
+        Method = 'POST'
+        Uri = "http://127.0.0.1:$Port/api/v1/products"
+        Headers = @{ Authorization = "Bearer $token" }
+        ContentType = "multipart/form-data; boundary=$boundary"
+        Body = $parts.ToArray()
+        TimeoutSec = 15
+        NoProxy = $true
+        UseBasicParsing = $true
+    }
+    $productResponse = Invoke-WebRequest @form
+    $product = $productResponse.Content | ConvertFrom-Json
+    Assert ($productResponse.StatusCode -eq 201 -and $product.image_url -like '/storage/*') "$Phase product image upload failed: $($productResponse.Content)"
+
+    $img = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$($product.image_url)" -NoProxy -UseBasicParsing -TimeoutSec 15
+    Assert ($img.StatusCode -eq 200 -and $img.Headers.'Content-Type' -like 'image/*') "$Phase local media serving failed"
+
+    $sale = Invoke-LoopbackApi 'POST' $Port '/sales' @{
+        items = @(@{ product_id = $product.id; unit_id = $unitId; quantity = 2; unit_price = 1000; discount_amount = 250 })
+        discount_amount = 250
+        payments = @(@{ method = 'cash'; amount = 1500 }, @{ method = 'card'; amount = 500 })
+    } $token
+    Assert ($sale.Status -eq 201 -and $sale.Data.invoice_no -like 'INV-*') "$Phase split payment sale failed: $($sale.Content)"
+    Assert ([int]$sale.Data.change_amount -eq 250) "$Phase change amount mismatch: $($sale.Content)"
+
+    $void = Invoke-LoopbackApi 'DELETE' $Port "/sales/$($sale.Data.id)" $null $token
+    Assert ($void.Status -eq 200) "$Phase sale void failed: $($void.Content)"
+
+    $credit = Invoke-LoopbackApi 'POST' $Port '/sales' @{
+        customer_id = 1
+        payment_method = 'credit'
+        items = @(@{ product_id = $product.id; unit_id = $unitId; quantity = 1; unit_price = 1000 })
+        paid_amount = 0
+    } $token
+    Assert ($credit.Status -eq 201 -and [int]$credit.Data.due_amount -eq 1000) "$Phase credit sale failed: $($credit.Content)"
+
+    $repayment = Invoke-LoopbackApi 'POST' $Port '/customers/1/payments' @{ amount = 250; method = 'cash' } $token
+    Assert ($repayment.Status -eq 201 -or $repayment.Status -eq 200) "$Phase repayment failed: $($repayment.Content)"
+
+    Assert (Test-Path $dbFile) "$Phase database file missing"
+    Assert (Test-Path $backupDir) "$Phase backups directory missing"
+}
+
+Assert (Test-Path $Installer) "Installer not found: $Installer"
+if (Test-Path $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
+New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+$preExistingDb = Test-Path $dbFile
+
+Install-App $Installer $InstallDir
+$first = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-first')
+Invoke-PosChecks $first.Port 'FreshInstall'
+Stop-DesktopApp $first.Process
+
+Install-App $Installer $InstallDir
+$second = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-upgrade')
+Invoke-PosChecks $second.Port 'Upgrade'
+$login = Invoke-LoopbackApi 'POST' $second.Port '/login' @{ email = 'admin@gmail.com'; password = 'asdffdsa' }
+$categories = Invoke-LoopbackApi 'GET' $second.Port '/categories?all=1' $null $login.Data.token
+Assert ($categories.Content -like '*CI Cat FreshInstall*') 'Data lost after upgrade/restart'
+Stop-DesktopApp $second.Process
+
+$uninstaller = Get-ChildItem -LiteralPath $InstallDir -Filter 'unins*.exe' | Select-Object -First 1
+Assert ($null -ne $uninstaller) 'NSIS uninstaller missing'
+$uninstProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/S', "_?=$InstallDir") -Wait -PassThru
+Assert ($uninstProc.ExitCode -eq 0) "Uninstaller failed with exit code $($uninstProc.ExitCode)"
+Assert (Test-Path $dbFile) 'Database was deleted on uninstall'
+
+Install-App $Installer $InstallDir
+$third = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-reinstall')
+$token = (Invoke-LoopbackApi 'POST' $third.Port '/login' @{ email = 'admin@gmail.com'; password = 'asdffdsa' }).Data.token
+$categories = Invoke-LoopbackApi 'GET' $third.Port '/categories?all=1' $null $token
+Assert ($categories.Content -like '*CI Cat Upgrade*') 'Data lost after uninstall/reinstall'
+Stop-DesktopApp $third.Process
+
+Write-Output "PASS: Windows Tauri installer regression (preExistingDb=$preExistingDb, appData=$appData, db=$dbFile)"
