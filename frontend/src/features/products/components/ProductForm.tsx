@@ -334,7 +334,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
           <div className="space-y-2">
             <Label>ပစ္စည်းပုံ</Label>
             <div className="flex items-center gap-4">
-              {preview && <img src={resolveImageUrl(preview)} alt={form.name} className="size-20 rounded-md border object-cover" />}
+              {preview && <img src={preview.startsWith("blob:") || preview.startsWith("data:") ? preview : resolveImageUrl(preview)} alt={form.name} className="size-20 rounded-md border object-cover" />}
               <Input type="file" accept="image/*" className="max-w-sm" onChange={async (e) => { const f = e.target.files?.[0]; if (f) setImageFile(await compressImage(f)) } } />
             </div>
           </div>
