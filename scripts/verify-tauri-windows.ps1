@@ -14,7 +14,7 @@ $appData = Join-Path $env:APPDATA 'com.minimart.pos'
 $dbFile = Join-Path $appData 'mini-mart-pos.sqlite'
 $backupDir = Join-Path $appData 'backups'
 
-function Assert([bool]$Condition, [string]$Message) {
+function Assert($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
@@ -109,7 +109,7 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
 
     $barcode = Invoke-LoopbackApi 'GET' $Port '/products-barcode/885000000001' $null $token
     Assert ($barcode.Status -eq 200 -and $barcode.Data.id) "$Phase barcode lookup failed"
-    Assert ($barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
+    Assert ($null -ne $barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
 
     $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase" } $token
     Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
