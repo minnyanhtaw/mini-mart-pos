@@ -46,10 +46,11 @@ jobs:
           npm install --prefix $dir playwright-core
       - name: Launch packaged app and capture login-to-dashboard diagnostics
         shell: pwsh
-        env:
-          WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222 --remote-allow-origins=*'
         run: |
           $ErrorActionPreference = 'Stop'
+          $regPath = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $regPath -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name 'mini-mart-pos.exe' -Value '--remote-debugging-port=9222 --remote-allow-origins=*' -PropertyType String -Force | Out-Null
           $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
           $exe = Join-Path $dir 'mini-mart-pos.exe'
           $app = Start-Process -FilePath $exe -PassThru
