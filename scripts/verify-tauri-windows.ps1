@@ -86,10 +86,38 @@ function Find-InstalledExe([string]$Target) {
     throw "Installed executable missing in $Target (files: $files)"
 }
 
+function Find-MsiExe() {
+    $roots = @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    foreach ($root in $roots) {
+        $entries = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -eq 'Mini Mart POS' }
+        foreach ($entry in $entries) {
+            if ($entry.DisplayIcon) {
+                $icon = ($entry.DisplayIcon -split ',')[0].Trim('"')
+                if ($icon -and (Test-Path $icon)) { return $icon }
+            }
+            if ($entry.InstallLocation) {
+                try { return Find-InstalledExe $entry.InstallLocation } catch { }
+            }
+        }
+    }
+    foreach ($base in @((Join-Path $env:LOCALAPPDATA 'Mini Mart POS'), (Join-Path $env:ProgramFiles 'Mini Mart POS'), (Join-Path ${env:ProgramFiles(x86)} 'Mini Mart POS'))) {
+        if (Test-Path $base) {
+            try { return Find-InstalledExe $base } catch { }
+        }
+    }
+    throw 'MSI installed executable not found in registry or default install locations'
+}
+
 function Install-App([string]$Path, [string]$Target) {
     if ($isMsi) {
         $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$Path`"", '/qn', '/norestart', "INSTALLDIR=$Target") -Wait -PassThru
         Assert ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) "MSI install failed with exit code $($proc.ExitCode): $Path"
+        return Find-MsiExe
     } else {
         $proc = Start-Process -FilePath $Path -ArgumentList @('/S', "/D=$Target") -Wait -PassThru
         Assert ($proc.ExitCode -eq 0) "NSIS install failed with exit code $($proc.ExitCode): $Path"
