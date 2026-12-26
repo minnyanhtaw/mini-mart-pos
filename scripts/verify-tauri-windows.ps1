@@ -115,8 +115,8 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
     $brand = Invoke-LoopbackApi 'POST' $Port '/brands' @{ name = "CI Brand $Phase" } $token
     Assert ($brand.Status -eq 201 -and $brand.Data.id) "$Phase brand create failed: $($brand.Content)"
-    $units = Invoke-LoopbackApi 'GET' $Port '/units' $null $token
-    $unitId = [int]($units.Data | Select-Object -First 1).id
+    $units = Invoke-LoopbackApi 'GET' $Port '/units?all=1' $null $token
+    $unitId = [int]($units.Data.data | Select-Object -First 1).id
     Assert ($unitId -gt 0) "$Phase no units seeded"
 
     $boundary = '----MiniMartCIBoundary'
