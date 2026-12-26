@@ -72,10 +72,22 @@ function Stop-DesktopApp($Process) {
     }
 }
 
+function Find-InstalledExe([string]$Target) {
+    foreach ($name in @('mini-mart-pos.exe', 'Mini Mart POS.exe')) {
+        $candidate = Join-Path $Target $name
+        if (Test-Path $candidate) { return $candidate }
+    }
+    $exes = Get-ChildItem -LiteralPath $Target -Filter '*.exe' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'uninstall*' -and $_.Name -notlike 'unins*' }
+    if ($exes) { return ($exes | Select-Object -First 1).FullName }
+    $files = (Get-ChildItem -LiteralPath $Target -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '
+    throw "Installed executable missing in $Target (files: $files)"
+}
+
 function Install-App([string]$Path, [string]$Target) {
     $proc = Start-Process -FilePath $Path -ArgumentList @('/S', "/D=$Target") -Wait -PassThru
     Assert ($proc.ExitCode -eq 0) "Installer failed with exit code $($proc.ExitCode): $Path"
-    Assert (Test-Path (Join-Path $Target 'Mini Mart POS.exe')) 'Installed executable missing'
+    return Find-InstalledExe $Target
 }
 
 function Invoke-PosChecks([int]$Port, [string]$Phase) {
@@ -178,27 +190,27 @@ if (Test-Path $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Forc
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $preExistingDb = Test-Path $dbFile
 
-Install-App $Installer $InstallDir
-$first = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-first')
+$firstExe = Install-App $Installer $InstallDir
+$first = Start-DesktopApp $firstExe (Join-Path $env:TEMP 'mini-mart-first')
 Invoke-PosChecks $first.Port 'FreshInstall'
 Stop-DesktopApp $first.Process
 
-Install-App $Installer $InstallDir
-$second = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-upgrade')
+$secondExe = Install-App $Installer $InstallDir
+$second = Start-DesktopApp $secondExe (Join-Path $env:TEMP 'mini-mart-upgrade')
 Invoke-PosChecks $second.Port 'Upgrade'
 $login = Invoke-LoopbackApi 'POST' $second.Port '/login' @{ email = 'admin@gmail.com'; password = 'asdffdsa' }
 $categories = Invoke-LoopbackApi 'GET' $second.Port '/categories?all=1' $null $login.Data.token
 Assert ($categories.Content -like '*CI Cat FreshInstall*') 'Data lost after upgrade/restart'
 Stop-DesktopApp $second.Process
 
-$uninstaller = Get-ChildItem -LiteralPath $InstallDir -Filter 'unins*.exe' | Select-Object -First 1
-Assert ($null -ne $uninstaller) 'NSIS uninstaller missing'
-$uninstProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/S', "_?=$InstallDir") -Wait -PassThru
+$uninstaller = Join-Path $InstallDir 'uninstall.exe'
+Assert (Test-Path $uninstaller) 'NSIS uninstaller missing'
+$uninstProc = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$InstallDir") -Wait -PassThru
 Assert ($uninstProc.ExitCode -eq 0) "Uninstaller failed with exit code $($uninstProc.ExitCode)"
 Assert (Test-Path $dbFile) 'Database was deleted on uninstall'
 
-Install-App $Installer $InstallDir
-$third = Start-DesktopApp (Join-Path $InstallDir 'Mini Mart POS.exe') (Join-Path $env:TEMP 'mini-mart-reinstall')
+$thirdExe = Install-App $Installer $InstallDir
+$third = Start-DesktopApp $thirdExe (Join-Path $env:TEMP 'mini-mart-reinstall')
 $token = (Invoke-LoopbackApi 'POST' $third.Port '/login' @{ email = 'admin@gmail.com'; password = 'asdffdsa' }).Data.token
 $categories = Invoke-LoopbackApi 'GET' $third.Port '/categories?all=1' $null $token
 Assert ($categories.Content -like '*CI Cat Upgrade*') 'Data lost after uninstall/reinstall'
