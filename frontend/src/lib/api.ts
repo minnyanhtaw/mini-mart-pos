@@ -7,11 +7,11 @@ export const api = axios.create({
   headers: { Accept: 'application/json' },
 })
 
-export function resolveImageUrl(url?: string | null): string {
-  if (!url) return ''
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('tauri:') || url.startsWith('blob:')) return url
+export function resolveImageUrl(imagePath?: string | null): string {
+  if (!imagePath) return ''
   const base = api.defaults.baseURL || ''
-  return base.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '')
+  const origin = base.replace(/\/api\/v1\/?$/, '')
+  return origin + '/storage/' + imagePath.replace(/^\/+/, '')
 }
 
 export async function initDesktopApi(): Promise<void> {

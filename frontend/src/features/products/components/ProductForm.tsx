@@ -63,7 +63,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const [units, setUnits] = useState<{ id: number; name: string }[]>([])
   const [unitRows, setUnitRows] = useState<UnitRow[]>(() => initialUnitRows(initial))
   const [imageFile, setImageFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<string | null>(initial?.image_url ?? null)
+  const [preview, setPreview] = useState<string | null>(initial?.image_path ?? null)
   const [form, setForm] = useState({
     name: initial?.name ?? '',
     category_id: initial?.category_id ? String(initial.category_id) : (initial?.category?.id ? String(initial.category.id) : ''),
