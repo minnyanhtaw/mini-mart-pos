@@ -149,7 +149,7 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
         min_stock = '2'
         category_id = "$($category.Data.id)"
         brand_id = "$($brand.Data.id)"
-        barcode = "8859$runTag"
+        barcode = "8859$runTag$($Phase.Length)"
     }
     $parts = [System.Collections.Generic.List[byte]]::new()
     foreach ($key in $fields.Keys) {
