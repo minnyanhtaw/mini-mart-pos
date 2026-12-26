@@ -36,7 +36,7 @@ jobs:
         working-directory: frontend
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundleDir = Join-Path (Resolve-Path 'src-tauri/target/release/bundle').Path
+          $bundleDir = Join-Path -Path "$env:GITHUB_WORKSPACE/frontend" -ChildPath 'src-tauri/target/release/bundle'
           Write-Host "Bundle directory: $bundleDir"
 
           $exe = Get-ChildItem -Path $bundleDir -Filter 'Mini Mart POS (Diagnostic)_*_x64-setup.exe' -Recurse | Select-Object -First 1
