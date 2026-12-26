@@ -13,6 +13,8 @@ $env:NO_PROXY = '127.0.0.1,localhost'
 $appData = Join-Path $env:APPDATA 'com.minimart.pos'
 $dbFile = Join-Path $appData 'mini-mart-pos.sqlite'
 $backupDir = Join-Path $appData 'backups'
+$isMsi = $Installer.ToLowerInvariant().EndsWith('.msi')
+$runTag = -join ((48..57) | Get-Random -Count 6)
 
 function Assert($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -85,9 +87,26 @@ function Find-InstalledExe([string]$Target) {
 }
 
 function Install-App([string]$Path, [string]$Target) {
-    $proc = Start-Process -FilePath $Path -ArgumentList @('/S', "/D=$Target") -Wait -PassThru
-    Assert ($proc.ExitCode -eq 0) "Installer failed with exit code $($proc.ExitCode): $Path"
+    if ($isMsi) {
+        $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$Path`"", '/qn', '/norestart', "INSTALLDIR=$Target") -Wait -PassThru
+        Assert ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) "MSI install failed with exit code $($proc.ExitCode): $Path"
+    } else {
+        $proc = Start-Process -FilePath $Path -ArgumentList @('/S', "/D=$Target") -Wait -PassThru
+        Assert ($proc.ExitCode -eq 0) "NSIS install failed with exit code $($proc.ExitCode): $Path"
+    }
     return Find-InstalledExe $Target
+}
+
+function Uninstall-App([string]$Target) {
+    if ($isMsi) {
+        $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', "`"$Installer`"", '/qn', '/norestart') -Wait -PassThru
+        Assert ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) "MSI uninstall failed with exit code $($proc.ExitCode)"
+        return
+    }
+    $uninstaller = Join-Path $Target 'uninstall.exe'
+    Assert (Test-Path $uninstaller) 'NSIS uninstaller missing'
+    $proc = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$Target") -Wait -PassThru
+    Assert ($proc.ExitCode -eq 0) "NSIS uninstaller failed with exit code $($proc.ExitCode)"
 }
 
 function Invoke-PosChecks([int]$Port, [string]$Phase) {
@@ -111,7 +130,7 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     Assert ($barcode.Status -eq 200 -and $barcode.Data.id) "$Phase barcode lookup failed"
     Assert ($null -ne $barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
 
-    $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase" } $token
+    $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase $runTag" } $token
     Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
     $brand = Invoke-LoopbackApi 'POST' $Port '/brands' @{ name = "CI Brand $Phase" } $token
     Assert ($brand.Status -eq 201 -and $brand.Data.id) "$Phase brand create failed: $($brand.Content)"
@@ -130,7 +149,7 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
         min_stock = '2'
         category_id = "$($category.Data.id)"
         brand_id = "$($brand.Data.id)"
-        barcode = "8859990000$($Phase.Length)"
+        barcode = "8859$runTag"
     }
     $parts = [System.Collections.Generic.List[byte]]::new()
     foreach ($key in $fields.Keys) {
@@ -204,10 +223,7 @@ $categories = Invoke-LoopbackApi 'GET' $second.Port '/categories?all=1' $null $l
 Assert ($categories.Content -like '*CI Cat FreshInstall*') 'Data lost after upgrade/restart'
 Stop-DesktopApp $second.Process
 
-$uninstaller = Join-Path $InstallDir 'uninstall.exe'
-Assert (Test-Path $uninstaller) 'NSIS uninstaller missing'
-$uninstProc = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$InstallDir") -Wait -PassThru
-Assert ($uninstProc.ExitCode -eq 0) "Uninstaller failed with exit code $($uninstProc.ExitCode)"
+Uninstall-App $InstallDir
 Assert (Test-Path $dbFile) 'Database was deleted on uninstall'
 
 $thirdExe = Install-App $Installer $InstallDir

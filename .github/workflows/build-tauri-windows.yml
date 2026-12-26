@@ -43,13 +43,20 @@ jobs:
       - name: Build Windows installers
         working-directory: frontend
         run: npm run build:tauri -- --bundles nsis,msi
-      - name: Windows installer regression
+      - name: Windows NSIS installer regression
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = Get-ChildItem -Path frontend/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
           if (-not $setup) { throw 'NSIS installer not found' }
-          & ./scripts/verify-tauri-windows.ps1 -Installer $setup.FullName
+          & ./scripts/verify-tauri-windows.ps1 -Installer $setup.FullName -InstallDir (Join-Path $env:TEMP 'mini-mart-tauri-ci-nsis')
+      - name: Windows MSI installer regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem -Path frontend/src-tauri/target/release/bundle/msi -Filter '*.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'MSI installer not found' }
+          & ./scripts/verify-tauri-windows.ps1 -Installer $msi.FullName -InstallDir (Join-Path $env:TEMP 'mini-mart-tauri-ci-msi')
       - name: Release Windows installers
         uses: softprops/action-gh-release@v2
         with:
