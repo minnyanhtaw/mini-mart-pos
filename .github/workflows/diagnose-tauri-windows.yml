@@ -48,12 +48,23 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $regPath = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          New-Item -Path $regPath -Force | Out-Null
-          New-ItemProperty -Path $regPath -Name 'mini-mart-pos.exe' -Value '--remote-debugging-port=9222 --remote-allow-origins=*' -PropertyType String -Force | Out-Null
+          $argsValue = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9222 --remote-allow-origins=*'
+          foreach ($root in @('HKCU:', 'HKLM:')) {
+            $regPath = "$root\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+            New-Item -Path $regPath -Force | Out-Null
+            New-ItemProperty -Path $regPath -Name 'mini-mart-pos.exe' -Value $argsValue -PropertyType String -Force | Out-Null
+          }
           $dir = Join-Path $env:TEMP 'mini-mart-diagnose'
           $exe = Join-Path $dir 'mini-mart-pos.exe'
           $app = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 8
+          try {
+            $cdp = Invoke-RestMethod -Uri 'http://127.0.0.1:9222/json/version' -TimeoutSec 5
+            Write-Host "CDP version: $($cdp.Browser)"
+          } catch {
+            Write-Host "CDP endpoint not reachable: $($_.Exception.Message)"
+            Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Select-Object -First 3 Id, Path
+          }
           Write-Host "Launched PID $($app.Id)"
           try {
             $nodeDir = Join-Path $env:TEMP 'tauri-ui-diag'
