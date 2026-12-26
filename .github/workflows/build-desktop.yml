@@ -40,19 +40,24 @@ jobs:
       - name: Build Windows installer
         working-directory: frontend
         run: npm run build:win
-      - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        continue-on-error: true
-        with:
-          name: mini-mart-pos-windows
-          path: frontend/release/*.exe
-          if-no-files-found: error
-          retention-days: 5
-      - name: Attach installer to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: frontend/release/*.exe
+      - name: Publish Windows installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            title="${GITHUB_REF_NAME}"
+            prerelease=""
+            latest="--latest"
+          else
+            tag="desktop-build-${GITHUB_RUN_NUMBER}"
+            title="Desktop Build #${GITHUB_RUN_NUMBER}"
+            prerelease="--prerelease"
+            latest="--latest=false"
+          fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$title" $prerelease $latest --notes "Automated desktop build" || true
+          gh release upload "$tag" frontend/release/*.exe --clobber
 
   macos:
     runs-on: macos-latest
@@ -69,16 +74,21 @@ jobs:
       - name: Build macOS installer
         working-directory: frontend
         run: npx electron-builder --mac dmg --publish never
-      - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        continue-on-error: true
-        with:
-          name: mini-mart-pos-macos
-          path: frontend/release/*.dmg
-          if-no-files-found: error
-          retention-days: 5
-      - name: Attach installer to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: frontend/release/*.dmg
+      - name: Publish macOS installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            title="${GITHUB_REF_NAME}"
+            prerelease=""
+            latest="--latest"
+          else
+            tag="desktop-build-${GITHUB_RUN_NUMBER}"
+            title="Desktop Build #${GITHUB_RUN_NUMBER}"
+            prerelease="--prerelease"
+            latest="--latest=false"
+          fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$title" $prerelease $latest --notes "Automated desktop build" || true
+          gh release upload "$tag" frontend/release/*.dmg --clobber
