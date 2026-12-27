@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { paymentMethodLabel, type Sale } from '../hooks/useSales'
-import { getPrinterConfig, isNativePrinting, printReceiptJob } from '@/lib/printer'
+import { getPrinterConfig, isNativePrinting, printReceiptJob, printerErrorMessage } from '@/lib/printer'
 import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
@@ -51,8 +51,8 @@ export function SaleDetailPage() {
       })
       if (result.ok) toast.success(result.message)
       else toast.error(result.message)
-    } catch (err: any) {
-      toast.error(err?.message || 'Print failed')
+    } catch (err: unknown) {
+      toast.error(printerErrorMessage(err))
     } finally {
       setPrinting(false)
     }

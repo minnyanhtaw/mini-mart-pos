@@ -89,6 +89,17 @@ export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
 
 const STORAGE_KEY = 'mini-mart-printer-config'
 
+export function printerErrorMessage(err: unknown): string {
+  if (typeof err === 'string') return err
+  if (err instanceof Error) return err.message || err.name
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>
+    if (typeof obj.message === 'string') return obj.message
+    if (typeof obj.error === 'string') return obj.error
+  }
+  return 'Unknown printer error'
+}
+
 export function isDesktopPrinting(): boolean {
   return isDesktopTauri()
 }
@@ -170,8 +181,28 @@ async function androidBluetoothPrint(address: string, payloadBase64: string): Pr
   try {
     const res = await tauriInvoke<{ ok: boolean; transport: string; strategy?: string }>('android_printer_print', { address, payloadBase64 })
     return { ok: true, message: `Printed via ${res.transport}${res.strategy ? ` (${res.strategy})` : ''}`, transport: res.transport }
-  } catch (err: any) {
-    return { ok: false, message: err?.message || 'Android Bluetooth print failed', transport: 'android-bluetooth-spp' }
+  } catch (err: unknown) {
+    return { ok: false, message: printerErrorMessage(err), transport: 'android-bluetooth-spp' }
+  }
+}
+
+export async function androidTestPrintAscii(): Promise<PrintResult> {
+  const config = await getPrinterConfig()
+  const address = config.bluetoothAddress.trim() || config.printerIdentifier.trim()
+  if (!address) {
+    return { ok: false, message: 'Select a paired Bluetooth printer first.', transport: 'android-bluetooth-spp' }
+  }
+  try {
+    const status = await androidPrinterStatus()
+    const payloadBase64 = await tauriInvoke<string>('android_encode_ascii_test_receipt', {
+      printerName: config.defaultPrinterName || address,
+      status: status.connected ? `CONNECTED (${status.transport})` : 'CONNECTING',
+      dateTime: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      paperWidthMm: config.paperWidthMm,
+    })
+    return await androidBluetoothPrint(address, payloadBase64)
+  } catch (err: unknown) {
+    return { ok: false, message: printerErrorMessage(err), transport: 'android-bluetooth-spp' }
   }
 }
 
@@ -231,8 +262,8 @@ export async function testPrinterConnection(): Promise<PrinterStatus> {
     try {
       const res = await androidConnectPrinter(address)
       return { connected: true, message: `Connected to ${res.transport} (SPP channel verified)`, transport: res.transport, printerName: config.defaultPrinterName, identifier: address }
-    } catch (err: any) {
-      return { connected: false, message: err?.message || 'Bluetooth SPP connection failed', transport: 'android-bluetooth-spp', printerName: config.defaultPrinterName, identifier: address }
+    } catch (err: unknown) {
+      return { connected: false, message: printerErrorMessage(err), transport: 'android-bluetooth-spp', printerName: config.defaultPrinterName, identifier: address }
     }
   }
   if (!isDesktopPrinting()) {

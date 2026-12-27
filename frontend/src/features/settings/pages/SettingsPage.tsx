@@ -15,6 +15,7 @@ import {
   androidDisconnectPrinter,
   androidEnableBluetooth,
   androidPrinterStatus,
+  androidTestPrintAscii,
   DEFAULT_PRINTER_CONFIG,
   discoverPrinters,
   getPrinterConfig,
@@ -22,6 +23,7 @@ import {
   isDesktopPrinting,
   isNativePrinting,
   printReceiptJob,
+  printerErrorMessage,
   savePrinterConfig,
   testPrinterConnection,
   type DiscoveredPrinter,
@@ -158,9 +160,9 @@ export function SettingsPage() {
       const msg = `Connected to ${res.transport} (SPP channel verified)`
       setPrinterStatus(msg)
       toast.success(msg)
-    } catch (err: any) {
+    } catch (err: unknown) {
       setAndroidConnected(false)
-      const msg = err?.message || 'Bluetooth SPP connection failed'
+      const msg = printerErrorMessage(err)
       setPrinterStatus(msg)
       toast.error(msg)
     } finally { setTesting(false) }
@@ -206,11 +208,26 @@ export function SettingsPage() {
       setPrinterStatus(res.message)
       if (res.connected) toast.success(res.message)
       else toast.error(res.message)
-    } catch (err: any) {
-      const msg = err?.message || 'Connection test failed'
+    } catch (err: unknown) {
+      const msg = printerErrorMessage(err)
       setPrinterStatus(msg)
       toast.error(msg)
     } finally { setTesting(false) }
+  }
+
+  const onTestPrintAscii = async () => {
+    setPrintingTest(true)
+    try {
+      await savePrinterConfig(printer)
+      const result = await androidTestPrintAscii()
+      setPrinterStatus(result.message)
+      if (result.ok) toast.success(result.message)
+      else toast.error(result.message)
+    } catch (err: unknown) {
+      const msg = printerErrorMessage(err)
+      setPrinterStatus(msg)
+      toast.error(msg)
+    } finally { setPrintingTest(false) }
   }
 
   const onTestPrint = async () => {
@@ -252,8 +269,8 @@ export function SettingsPage() {
       setPrinterStatus(result.message)
       if (result.ok) toast.success(result.message)
       else toast.error(result.message)
-    } catch (err: any) {
-      const msg = err?.message || 'Test print failed'
+    } catch (err: unknown) {
+      const msg = printerErrorMessage(err)
       setPrinterStatus(msg)
       toast.error(msg)
     } finally { setPrintingTest(false) }
@@ -370,8 +387,13 @@ export function SettingsPage() {
             <Button type="button" variant="outline" onClick={() => void onTestConnection()} disabled={testing}>
               {testing ? 'Testing...' : 'Test Connection'}
             </Button>
+            {isAndroidPrinting() && (
+              <Button type="button" variant="outline" onClick={() => void onTestPrintAscii()} disabled={printingTest}>
+                <Printer className="mr-2 size-4" />{printingTest ? 'Printing...' : 'Test Print (Plain ASCII)'}
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => void onTestPrint()} disabled={printingTest}>
-              <Printer className="mr-2 size-4" />{printingTest ? 'Printing...' : 'Test Print'}
+              <Printer className="mr-2 size-4" />{printingTest ? 'Printing...' : 'Test Print (Formatted Receipt)'}
             </Button>
             <Button type="button" onClick={() => void onSavePrinter()} disabled={printerSaving}>
               {printerSaving ? 'Saving...' : 'Save Printer Settings'}

@@ -383,18 +383,44 @@ struct AndroidEncodeEscPosArgs {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn android_encode_escpos_png(args: AndroidEncodeEscPosArgs) -> Result<String, String> {
-    let mut bytes = vec![0x1B, 0x40];
-    bytes.extend(printing::bytes_from_base64(
-        &printing::escpos_from_png_base64(&args.png_base64, args.paper_width_mm)?,
-    )?);
-    if let Some(feed) = args.feed_lines {
-        if feed > 0 {
-            bytes.extend_from_slice(&[0x1B, 0x64, feed.min(10)]);
-        }
-    }
-    if args.cut.unwrap_or(false) {
-        bytes.extend_from_slice(&[0x1D, 0x56, 0x00]);
-    }
+    let bytes = printing::escpos::build_android_raster_payload(
+        &args.png_base64,
+        args.paper_width_mm,
+        args.feed_lines,
+        args.cut.unwrap_or(false),
+    )?;
+    eprintln!(
+        "[MiniMartPrinter] encode_raster stage=ok paper_width_mm={} bytes={}",
+        args.paper_width_mm,
+        bytes.len()
+    );
+    Ok(printing::encode_base64(&bytes))
+}
+
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidAsciiTestArgs {
+    printer_name: String,
+    status: String,
+    date_time: String,
+    paper_width_mm: u8,
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_encode_ascii_test_receipt(args: AndroidAsciiTestArgs) -> Result<String, String> {
+    let bytes = printing::escpos::ascii_test_receipt_bytes(
+        &args.printer_name,
+        &args.status,
+        &args.date_time,
+        args.paper_width_mm,
+    );
+    eprintln!(
+        "[MiniMartPrinter] encode_ascii_test stage=ok paper_width_mm={} bytes={}",
+        args.paper_width_mm,
+        bytes.len()
+    );
     Ok(printing::encode_base64(&bytes))
 }
 
@@ -614,7 +640,10 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android_printer_disconnect,
             #[cfg(target_os = "android")]
+            #[cfg(target_os = "android")]
             android_encode_escpos_png,
+            #[cfg(target_os = "android")]
+            android_encode_ascii_test_receipt,
             #[cfg(target_os = "android")]
             android_printer_print,
             #[cfg(target_os = "android")]

@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeoutException
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 private const val CONNECT_TIMEOUT_SECONDS = 8L
 private const val RFCOMM_CHANNEL = 1
+private const val LOG_TAG = "MiniMartPrinter"
 
 @InvokeArg
 internal class PrinterAddressArgs {
@@ -54,6 +56,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
     private var socket: BluetoothSocket? = null
     private var connectedAddress: String? = null
     private var connectionStrategy: String? = null
+    private var lastPrintError: String = ""
     private var pendingPermissionInvoke: Invoke? = null
     private var pendingPermissionAction: (() -> Unit)? = null
 
@@ -179,6 +182,8 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
         result.put("connected", connected)
         result.put("address", connectedAddress ?: "")
         result.put("transport", if (connected) "android-bluetooth-spp:$connectedAddress" else "")
+        result.put("strategy", if (connected) (connectionStrategy ?: "SPP") else "")
+        result.put("lastPrintError", lastPrintError)
         invoke.resolve(result)
     }
 
@@ -208,7 +213,10 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                     invoke.resolve(result)
                 } catch (e: Exception) {
                     closeSocket()
-                    invoke.reject("Bluetooth SPP connection failed for $address: ${e.message ?: "unknown error"}")
+                    val message = e.message ?: describeError(e)
+                    lastPrintError = message
+                    Log.e(LOG_TAG, "connect_error address=$address error=$message")
+                    invoke.reject("Bluetooth SPP connection failed for $address: $message")
                 }
             }
         })
@@ -244,32 +252,64 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                 return@withPermission
             }
             io.execute {
-                var lastError: Exception? = null
-                for (attempt in 1..2) {
+                Log.d(LOG_TAG, "print_start address=$address bytes=${payload.size}")
+                var lastError = ""
+                for (attempt in 0..2) {
                     try {
                         val active = socket
                         if (active == null || !active.isConnected || connectedAddress != address) {
                             closeSocket()
-                            openSocket(address)
+                            openSocket(address, attempt)
                         }
-                        val out = socket?.outputStream ?: throw IOException("Bluetooth SPP output stream is unavailable")
-                        out.write(payload)
-                        out.flush()
-                        Thread.sleep(120)
+                        val current = socket ?: throw IOException("Bluetooth socket is not open")
+                        if (!current.isConnected) throw IOException("Bluetooth socket disconnected before printing")
+                        val out = try {
+                            current.outputStream
+                                ?: throw IOException("No output stream returned by Bluetooth socket")
+                        } catch (e: Exception) {
+                            throw IOException("Failed to open SPP output stream: ${describeError(e)}")
+                        }
+                        var written = 0
+                        try {
+                            while (written < payload.size) {
+                                val chunk = minOf(4096, payload.size - written)
+                                out.write(payload, written, chunk)
+                                written += chunk
+                            }
+                        } catch (e: Exception) {
+                            val message = if (isConnectionLoss(e)) {
+                                "Printer connection lost during printing after $written/${payload.size} bytes"
+                            } else {
+                                "Failed to write printer data after $written/${payload.size} bytes: ${describeError(e)}"
+                            }
+                            throw IOException(message)
+                        }
+                        try {
+                            out.flush()
+                        } catch (e: Exception) {
+                            throw IOException("Failed to flush printer data after $written bytes: ${describeError(e)}")
+                        }
+                        Thread.sleep(150)
+                        Log.d(LOG_TAG, "print_ok address=$address bytes=$written strategy=$connectionStrategy attempt=${attempt + 1}")
+                        lastPrintError = ""
                         val result = JSObject()
                         result.put("ok", true)
                         result.put("transport", "android-bluetooth-spp:$address")
                         result.put("strategy", connectionStrategy ?: "SPP")
-                        result.put("bytes", payload.size)
+                        result.put("bytes", written)
                         invoke.resolve(result)
                         return@execute
                     } catch (e: Exception) {
-                        lastError = e
+                        lastError = e.message ?: describeError(e)
+                        Log.w(LOG_TAG, "print_attempt_failed address=$address attempt=${attempt + 1} strategy=$connectionStrategy error=$lastError")
+                        lastPrintError = lastError
                         closeSocket()
                     }
                 }
-                val cause = lastError?.cause ?: lastError
-                invoke.reject("Bluetooth ESC/POS print failed for $address after 2 attempts: ${cause?.message ?: "unknown error"}")
+                val message = "Bluetooth ESC/POS print failed for $address after 3 attempts: ${lastError.ifBlank { "unknown error" }}"
+                lastPrintError = message
+                Log.e(LOG_TAG, "print_error $message")
+                invoke.reject(message)
             }
         })
     }
@@ -283,11 +323,11 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Synchronized
-    private fun openSocket(address: String) {
+    private fun openSocket(address: String, startIndex: Int = 0) {
         val adapter = adapterOrErrorOrThrow()
         @Suppress("MissingPermission")
         val device: BluetoothDevice = adapter.getRemoteDevice(address)
-        val strategies = listOf(
+        val all = listOf(
             "SPP UUID" to {
                 @Suppress("MissingPermission")
                 device.createRfcommSocketToServiceRecord(SPP_UUID)
@@ -307,15 +347,21 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                     .invoke(device, RFCOMM_CHANNEL) as BluetoothSocket
             }
         )
+        val bluegiga = address.uppercase().startsWith("00:12:5B")
+        val order = if (bluegiga) listOf(1, 0, 3, 2) else listOf(0, 1, 2, 3)
+        val ordered = (startIndex until startIndex + order.size).map { order[it % order.size] }
         val failures = mutableListOf<String>()
-        for ((label, factory) in strategies) {
+        Log.d(LOG_TAG, "connect_start address=$address preferred=${all[ordered[0]].first}")
+        for (index in ordered) {
+            val (label, factory) = all[index]
             @Suppress("MissingPermission")
             adapter.cancelDiscovery()
             val candidate = try {
                 factory()
             } catch (e: Exception) {
-                val cause = e.cause ?: e
-                failures.add("$label: ${cause.message ?: "unavailable"}")
+                val message = "$label: ${describeError(e)}"
+                failures.add(message)
+                Log.w(LOG_TAG, "connect_factory_failed $message")
                 continue
             } ?: run {
                 failures.add("$label: null socket")
@@ -332,19 +378,37 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                 socket = candidate
                 connectedAddress = address
                 connectionStrategy = label
+                Log.d(LOG_TAG, "connect_ok address=$address strategy=$label")
                 return
             } catch (e: TimeoutException) {
                 future?.cancel(true)
                 try { candidate.close() } catch (_: Exception) { }
                 failures.add("$label: timed out after ${CONNECT_TIMEOUT_SECONDS}s")
+                Log.w(LOG_TAG, "connect_timeout strategy=$label")
             } catch (e: Exception) {
                 future?.cancel(true)
                 try { candidate.close() } catch (_: Exception) { }
-                val cause = e.cause ?: e
-                failures.add("$label: ${cause.message ?: "connection failed"}")
+                failures.add("$label: ${describeError(e)}")
+                Log.w(LOG_TAG, "connect_failed strategy=$label error=${describeError(e)}")
             }
         }
-        throw IOException("Bluetooth SPP connection failed for $address after ${strategies.size} attempts (${failures.joinToString("; ")})")
+        throw IOException("Bluetooth SPP connection failed for $address after ${ordered.size} strategies (${failures.joinToString("; ")})")
+    }
+
+    private fun describeError(error: Throwable): String {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = error
+        while (current != null && parts.size < 4) {
+            parts.add("${current.javaClass.simpleName}: ${current.message ?: "no message"}")
+            current = current.cause
+        }
+        return parts.joinToString(" -> ")
+    }
+
+    private fun isConnectionLoss(error: Throwable): Boolean {
+        val text = describeError(error).lowercase()
+        return listOf("broken pipe", "connection reset", "socket closed", "not connected", "transport endpoint", "connection aborted")
+            .any { text.contains(it) }
     }
 
     private fun adapterOrErrorOrThrow(): BluetoothAdapter {
