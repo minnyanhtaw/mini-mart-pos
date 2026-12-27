@@ -304,13 +304,13 @@ jobs:
             gh release create "$TAG" \
               --title "Mini Mart POS $TAG" \
               --notes "Mini Mart POS $TAG official release.
-              
+
               ## Assets
               - Mini-Mart-POS-Windows-x64-Setup.exe - Windows NSIS installer
               - Mini-Mart-POS-Windows-x64.msi - Windows MSI installer
               - Mini-Mart-POS-Android-Universal.apk - Android release APK
               - SHA256SUMS.txt - SHA256 checksums
-              
+
               Built from tag $TAG." \
               --latest \
               release-artifacts/windows/Mini-Mart-POS-Windows-x64-Setup.exe \
