@@ -204,7 +204,7 @@ fn days_to_ymd(mut days: i64) -> (i64, i64, i64) {
     (year, m, d)
 }
 
-fn bytes_from_base64(input: &str) -> Result<Vec<u8>, String> {
+pub fn bytes_from_base64(input: &str) -> Result<Vec<u8>, String> {
     // minimal base64 decoder (standard alphabet)
     let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.is_empty() {
@@ -255,6 +255,36 @@ fn bytes_from_base64(input: &str) -> Result<Vec<u8>, String> {
         i += chunk_len;
     }
     Ok(out)
+}
+
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16
+            | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
+            | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn escpos_from_png_base64(png_base64: &str, paper_width_mm: u8) -> Result<String, String> {
+    let png_bytes = bytes_from_base64(png_base64)?;
+    let target_width = if paper_width_mm == 58 { 384 } else { 576 };
+    let raster = escpos::raster_from_png(&png_bytes, target_width)?;
+    Ok(encode_base64(&raster))
 }
 
 pub fn build_escpos_payload(config: &PrinterConfig, job: &PrintJob) -> Result<Vec<u8>, String> {

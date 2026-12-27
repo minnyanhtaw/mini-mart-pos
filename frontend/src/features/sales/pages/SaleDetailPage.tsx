@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { paymentMethodLabel, type Sale } from '../hooks/useSales'
-import { getPrinterConfig, isDesktopPrinting, printReceiptJob } from '@/lib/printer'
+import { getPrinterConfig, isNativePrinting, printReceiptJob } from '@/lib/printer'
 import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
@@ -33,7 +33,7 @@ export function SaleDetailPage() {
 
   const onNativePrint = async () => {
     if (!sale) return
-    if (!isDesktopPrinting()) {
+    if (!isNativePrinting()) {
       window.print()
       return
     }
@@ -66,7 +66,7 @@ export function SaleDetailPage() {
     <div className="space-y-5">
       <div className="print:hidden space-y-5">
         <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းအားများ', to: '/sales' }, { label: sale.invoice_no }]} />
-        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<div className="flex gap-2"><Button variant="outline" onClick={() => window.print()}><Printer className="mr-1 size-4" />Browser Print</Button><Button onClick={() => void onNativePrint()} disabled={printing}><Printer className="mr-1 size-4" />{printing ? 'Printing...' : (isDesktopPrinting() ? 'Print Receipt' : 'Print')}</Button></div>} />
+        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<div className="flex gap-2"><Button variant="outline" onClick={() => window.print()}><Printer className="mr-1 size-4" />Browser Print</Button><Button onClick={() => void onNativePrint()} disabled={printing}><Printer className="mr-1 size-4" />{printing ? 'Printing...' : (isNativePrinting() ? 'Print Receipt' : 'Print')}</Button></div>} />
       </div>
 
       <div className="flex justify-center">

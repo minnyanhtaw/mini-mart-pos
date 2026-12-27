@@ -3,7 +3,10 @@ package com.minimart.pos
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -13,13 +16,19 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-private const val REQUEST_BLUETOOTH_CONNECT = 4201
+private const val CONNECT_TIMEOUT_SECONDS = 12L
+
+@InvokeArg
+internal class PrinterAddressArgs {
+    lateinit var address: String
+}
 
 @InvokeArg
 internal class PrintEscPosArgs {
@@ -29,119 +38,271 @@ internal class PrintEscPosArgs {
 
 @TauriPlugin
 class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
-    private val io = CoroutineScope(Dispatchers.IO)
+    private val io = Executors.newSingleThreadExecutor()
+    private val connectExecutor = Executors.newCachedThreadPool()
+    private var socket: BluetoothSocket? = null
+    private var connectedAddress: String? = null
 
-    private fun connectPermissionGranted(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+    companion object {
+        private const val REQUEST_BLUETOOTH_CONNECT = 4201
+        private var permissionCallback: ((Boolean) -> Unit)? = null
+
+        fun onPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
+            if (requestCode != REQUEST_BLUETOOTH_CONNECT) return false
+            val callback = permissionCallback ?: return true
+            permissionCallback = null
+            callback(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+            return true
         }
     }
 
-    private fun requestConnectPermission(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !connectPermissionGranted()) {
-            activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH_CONNECT)
-            return false
+    private fun hasConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun withPermission(invoke: Invoke, onGranted: () -> Unit) {
+        if (hasConnectPermission()) {
+            onGranted()
+            return
         }
-        return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            invoke.reject("BLUETOOTH_PERMISSION_DENIED: Android Bluetooth permission is not granted")
+            return
+        }
+        permissionCallback?.invoke(false)
+        permissionCallback = { granted ->
+            if (granted) onGranted()
+            else invoke.reject("BLUETOOTH_PERMISSION_DENIED: grant Nearby Devices / Bluetooth Connect permission in Android Settings, then tap Refresh")
+        }
+        activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH_CONNECT)
+    }
+
+    @Command
+    fun requestBluetoothPermissions(invoke: Invoke) {
+        withPermission(invoke, {
+            val result = JSObject()
+            result.put("granted", true)
+            result.put("message", "Bluetooth connect permission granted")
+            invoke.resolve(result)
+        })
+    }
+
+    @Command
+    fun enableBluetooth(invoke: Invoke) {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null) {
+            invoke.reject("Bluetooth hardware is not available on this device")
+            return
+        }
+        if (adapter.isEnabled) {
+            val result = JSObject()
+            result.put("enabled", true)
+            result.put("message", "Bluetooth is already on")
+            invoke.resolve(result)
+            return
+        }
+        activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        val result = JSObject()
+        result.put("requested", true)
+        result.put("message", "Bluetooth enable request sent. Tap Refresh after turning Bluetooth on.")
+        invoke.resolve(result)
     }
 
     @Command
     fun listBluetoothDevices(invoke: Invoke) {
-        if (!requestConnectPermission()) {
-            invoke.reject("BLUETOOTH_PERMISSION_REQUIRED: grant Nearby Devices/Bluetooth Connect permission and retry")
-            return
-        }
-        io.launch {
-            try {
-                val adapter = BluetoothAdapter.getDefaultAdapter()
-                val result = JSObject()
-                val devices = mutableListOf<JSObject>()
-                if (adapter == null) {
-                    result.put("supported", false)
-                    result.put("devices", devices)
-                    result.put("message", "Bluetooth hardware is not available on this device")
-                    invoke.resolve(result)
-                    return@launch
-                }
-                if (!adapter.isEnabled) {
+        withPermission(invoke, {
+            io.execute {
+                try {
+                    val result = JSObject()
+                    val devices = mutableListOf<JSObject>()
+                    val adapter = BluetoothAdapter.getDefaultAdapter()
+                    if (adapter == null) {
+                        result.put("supported", false)
+                        result.put("enabled", false)
+                        result.put("devices", devices)
+                        result.put("message", "Bluetooth hardware is not available on this device")
+                        invoke.resolve(result)
+                        return@execute
+                    }
+                    if (!adapter.isEnabled) {
+                        result.put("supported", true)
+                        result.put("enabled", false)
+                        result.put("devices", devices)
+                        result.put("message", "Bluetooth is turned off. Enable Bluetooth in Android Settings, then tap Refresh.")
+                        invoke.resolve(result)
+                        return@execute
+                    }
+                    @Suppress("MissingPermission")
+                    val bonded = adapter.bondedDevices
+                    for (device in bonded) {
+                        val item = JSObject()
+                        item.put("name", device.name ?: "")
+                        item.put("address", device.address ?: "")
+                        item.put("bonded", true)
+                        @Suppress("MissingPermission")
+                        val btClass: BluetoothClass? = try { device.bluetoothClass } catch (_: Exception) { null }
+                        item.put("deviceClass", btClass?.deviceClass ?: 0)
+                        item.put("majorDeviceClass", btClass?.majorDeviceClass ?: 0)
+                        devices.add(item)
+                    }
                     result.put("supported", true)
-                    result.put("enabled", false)
+                    result.put("enabled", true)
                     result.put("devices", devices)
-                    result.put("message", "Bluetooth is turned off")
+                    result.put("message", if (devices.isEmpty()) "No bonded Bluetooth devices found. Pair your printer in Android Bluetooth settings first." else "Found ${devices.size} bonded Bluetooth device(s).")
                     invoke.resolve(result)
-                    return@launch
+                } catch (e: Exception) {
+                    invoke.reject("Bluetooth device listing failed: ${e.message ?: "unknown error"}")
                 }
-                @Suppress("MissingPermission")
-                val bonded = adapter.bondedDevices
-                for (device in bonded) {
-                    val item = JSObject()
-                    item.put("name", device.name ?: "")
-                    item.put("address", device.address ?: "")
-                    item.put("bonded", true)
-                    devices.add(item)
-                }
-                result.put("supported", true)
-                result.put("enabled", true)
-                result.put("devices", devices)
-                invoke.resolve(result)
-            } catch (e: Exception) {
-                invoke.reject("Bluetooth device listing failed: ${e.message ?: "unknown error"}")
             }
-        }
+        })
+    }
+
+    @Command
+    fun printerConnectionStatus(invoke: Invoke) {
+        val current = socket
+        val result = JSObject()
+        val connected = current != null && current.isConnected
+        result.put("connected", connected)
+        result.put("address", connectedAddress ?: "")
+        result.put("transport", if (connected) "android-bluetooth-spp:$connectedAddress" else "")
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun connectPrinter(invoke: Invoke) {
+        withPermission(invoke, {
+            val args = try {
+                invoke.parseArgs(PrinterAddressArgs::class.java)
+            } catch (e: Exception) {
+                invoke.reject("Invalid printer address: ${e.message ?: "unknown error"}")
+                return@withPermission
+            }
+            val address = args.address.trim()
+            if (address.isEmpty()) {
+                invoke.reject("Bluetooth printer address is required")
+                return@withPermission
+            }
+            io.execute {
+                try {
+                    openSocket(address)
+                    val result = JSObject()
+                    result.put("ok", true)
+                    result.put("connected", true)
+                    result.put("address", address)
+                    result.put("transport", "android-bluetooth-spp:$address")
+                    invoke.resolve(result)
+                } catch (e: Exception) {
+                    closeSocket()
+                    invoke.reject("Bluetooth SPP connection failed for $address: ${e.message ?: "unknown error"}")
+                }
+            }
+        })
+    }
+
+    @Command
+    fun disconnectPrinter(invoke: Invoke) {
+        closeSocket()
+        val result = JSObject()
+        result.put("ok", true)
+        result.put("connected", false)
+        invoke.resolve(result)
     }
 
     @Command
     fun printEscPos(invoke: Invoke) {
-        if (!requestConnectPermission()) {
-            invoke.reject("BLUETOOTH_PERMISSION_REQUIRED: grant Nearby Devices/Bluetooth Connect permission and retry")
-            return
-        }
-        val args = try {
-            invoke.parseArgs(PrintEscPosArgs::class.java)
-        } catch (e: Exception) {
-            invoke.reject("Invalid print arguments: ${e.message ?: "unknown error"}")
-            return
-        }
-        val address = args.address.trim()
-        if (address.isEmpty()) {
-            invoke.reject("Bluetooth printer address is required")
-            return
-        }
-        val payload = try {
-            android.util.Base64.decode(args.payloadBase64, android.util.Base64.DEFAULT)
-        } catch (e: Exception) {
-            invoke.reject("Invalid ESC/POS payload base64: ${e.message ?: "unknown error"}")
-            return
-        }
-        io.launch {
-            var socket: android.bluetooth.BluetoothSocket? = null
-            try {
-                val adapter = BluetoothAdapter.getDefaultAdapter()
-                    ?: throw IllegalStateException("Bluetooth hardware is not available")
-                if (!adapter.isEnabled) throw IllegalStateException("Bluetooth is turned off")
-                @Suppress("MissingPermission")
-                val device: BluetoothDevice = adapter.getRemoteDevice(address)
-                @Suppress("MissingPermission")
-                adapter.cancelDiscovery()
-                @Suppress("MissingPermission")
-                socket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-                socket.connect()
-                val stream = socket.outputStream
-                stream.write(payload)
-                stream.flush()
-                try { Thread.sleep(200) } catch (_: InterruptedException) { }
-                val result = JSObject()
-                result.put("ok", true)
-                result.put("transport", "android-bluetooth-spp:$address")
-                result.put("bytes", payload.size)
-                invoke.resolve(result)
+        withPermission(invoke, {
+            val args = try {
+                invoke.parseArgs(PrintEscPosArgs::class.java)
             } catch (e: Exception) {
-                invoke.reject("Bluetooth ESC/POS print failed for $address: ${e.message ?: "unknown error"}")
-            } finally {
-                try { socket?.close() } catch (_: Exception) { }
+                invoke.reject("Invalid print arguments: ${e.message ?: "unknown error"}")
+                return@withPermission
             }
+            val address = args.address.trim()
+            if (address.isEmpty()) {
+                invoke.reject("Bluetooth printer address is required")
+                return@withPermission
+            }
+            val payload = try {
+                android.util.Base64.decode(args.payloadBase64, android.util.Base64.DEFAULT)
+            } catch (e: Exception) {
+                invoke.reject("Invalid ESC/POS payload base64: ${e.message ?: "unknown error"}")
+                return@withPermission
+            }
+            io.execute {
+                try {
+                    val active = socket
+                    if (active == null || !active.isConnected || connectedAddress != address) {
+                        closeSocket()
+                        openSocket(address)
+                    }
+                    val out = socket?.outputStream ?: throw IOException("Bluetooth SPP output stream is unavailable")
+                    var offset = 0
+                    while (offset < payload.size) {
+                        val chunk = minOf(1024, payload.size - offset)
+                        out.write(payload, offset, chunk)
+                        out.flush()
+                        offset += chunk
+                        if (offset < payload.size) Thread.sleep(5)
+                    }
+                    Thread.sleep(150)
+                    val result = JSObject()
+                    result.put("ok", true)
+                    result.put("transport", "android-bluetooth-spp:$address")
+                    result.put("bytes", payload.size)
+                    invoke.resolve(result)
+                } catch (e: Exception) {
+                    closeSocket()
+                    invoke.reject("Bluetooth ESC/POS print failed for $address: ${e.message ?: "unknown error"}")
+                }
+            }
+        })
+    }
+
+    @Synchronized
+    private fun closeSocket() {
+        try { socket?.close() } catch (_: Exception) { }
+        socket = null
+        connectedAddress = null
+    }
+
+    @Synchronized
+    private fun openSocket(address: String) {
+        val adapter = adapterOrErrorOrThrow()
+        @Suppress("MissingPermission")
+        val device: BluetoothDevice = adapter.getRemoteDevice(address)
+        @Suppress("MissingPermission")
+        adapter.cancelDiscovery()
+        @Suppress("MissingPermission")
+        val candidate = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            ?: throw IOException("Bluetooth SPP service is not supported by $address")
+        val future = connectExecutor.submit { candidate.connect() }
+        try {
+            future.get(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
+            try { candidate.close() } catch (_: Exception) { }
+            throw IOException("Connection timed out after ${CONNECT_TIMEOUT_SECONDS}s (pairing alone does not guarantee an SPP channel)")
+        } catch (e: Exception) {
+            try { candidate.close() } catch (_: Exception) { }
+            val cause = e.cause ?: e
+            throw IOException(cause.message ?: "Unable to open Bluetooth SPP connection")
         }
+        try {
+            val handshake = byteArrayOf(0x1B, 0x40)
+            candidate.outputStream.write(handshake)
+            candidate.outputStream.flush()
+        } catch (e: Exception) {
+            try { candidate.close() } catch (_: Exception) { }
+            throw IOException("SPP socket opened but ESC/POS channel is not writable: ${e.message ?: "unknown error"}")
+        }
+        socket = candidate
+        connectedAddress = address
+    }
+
+    private fun adapterOrErrorOrThrow(): BluetoothAdapter {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+            ?: throw IOException("Bluetooth hardware is not available on this device")
+        if (!adapter.isEnabled) throw IOException("Bluetooth is turned off")
+        return adapter
     }
 }

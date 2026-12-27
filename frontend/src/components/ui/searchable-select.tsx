@@ -20,31 +20,35 @@ type Props = {
   compact?: boolean
   allowCreate?: boolean
   onDelete?: (value: string) => Promise<void> | void
+  searchThreshold?: number
+  searchable?: boolean
 }
 
 export function SearchableSelect({
   value, onChange, options, placeholder = 'ရွေးချယ်ပါ', searchPlaceholder = 'ရှာဖွေရန်...',
   emptyLabel = 'မတွေ့ရှိပါ', className, invalid, disabled, autoFocus, compact, allowCreate, onDelete,
+  searchThreshold = 8, searchable,
 }: Props) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const searchEnabled = searchable ?? options.length >= searchThreshold
 
   const createOption = useMemo(() => {
     const q = query.trim()
-    if (!allowCreate || !q || options.some((o) => (o.match ?? o.label).toLowerCase() === q.toLowerCase())) return null
+    if (!searchEnabled || !allowCreate || !q || options.some((o) => (o.match ?? o.label).toLowerCase() === q.toLowerCase())) return null
     return { value: `new:${q}`, label: q }
-  }, [options, query, allowCreate])
+  }, [options, query, allowCreate, searchEnabled])
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = searchEnabled ? query.trim().toLowerCase() : ''
     return q ? options.filter((o) => o.label.toLowerCase().includes(q)) : options
-  }, [options, query])
+  }, [options, query, searchEnabled])
 
   useEffect(() => {
     if (open) { setQuery(''); setActive(0) }
-  }, [open])
+  }, [open, searchEnabled])
 
   useEffect(() => {
     if (open) listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' })
@@ -83,20 +87,27 @@ export function SearchableSelect({
           sideOffset={4}
           className="z-50 w-[var(--radix-popover-trigger-width)] rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-none"
         >
-          <div className="p-1">
-            <Input
-              autoFocus
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setActive(0) }}
-              placeholder={searchPlaceholder}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, filtered.length - 1)) }
-                else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)) }
-                else if (e.key === 'Enter') { e.preventDefault(); if (filtered[active]) choose(filtered[active].value); else if (createOption) choose(createOption.value) }
-              }}
-            />
-          </div>
-          <div ref={listRef} className="max-h-60 overflow-y-auto">
+          {searchEnabled && (
+            <div className="p-1">
+              <Input
+                autoFocus
+                value={query}
+                onChange={(e) => { setQuery(e.target.value); setActive(0) }}
+                placeholder={searchPlaceholder}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, filtered.length - 1)) }
+                  else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)) }
+                  else if (e.key === 'Enter') { e.preventDefault(); if (filtered[active]) choose(filtered[active].value); else if (createOption) choose(createOption.value) }
+                }}
+              />
+            </div>
+          )}
+          <div ref={listRef} tabIndex={searchEnabled ? undefined : 0} className="max-h-60 overflow-y-auto outline-none" onKeyDown={(e) => {
+            if (searchEnabled) return
+            if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, filtered.length - 1)) }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)) }
+            else if (e.key === 'Enter') { e.preventDefault(); if (filtered[active]) choose(filtered[active].value) }
+          }}>
             {filtered.map((o, i) => (
               <button
                 key={o.value}

@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { Camera, Minus, Plus, ScanLine, Trash2 } from 'lucide-react'
 import { api, productImageUrl } from '@/lib/api'
 import { useDebounce } from '@/hooks/useDebounce'
-import { getPrinterConfig, isDesktopPrinting, printReceiptJob } from '@/lib/printer'
+import { getPrinterConfig, isNativePrinting, printReceiptJob } from '@/lib/printer'
 import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -297,7 +297,7 @@ export function PosPage() {
       setErrors({})
       setCheckoutOpen(false)
 
-      if (isDesktopPrinting()) {
+      if (isNativePrinting()) {
         void (async () => {
           try {
             const config = await getPrinterConfig()

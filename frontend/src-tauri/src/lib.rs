@@ -215,14 +215,94 @@ struct AndroidPrintArgs {
 }
 
 #[cfg(target_os = "android")]
+fn run_printer_plugin(
+    state: &State<AndroidPrinterPlugin>,
+    command: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    state
+        .0
+        .run_mobile_plugin::<serde_json::Value>(command, args)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_request_permissions(
+    state: State<AndroidPrinterPlugin>,
+) -> Result<serde_json::Value, String> {
+    run_printer_plugin(&state, "requestBluetoothPermissions", serde_json::json!({}))
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_enable_bluetooth(
+    state: State<AndroidPrinterPlugin>,
+) -> Result<serde_json::Value, String> {
+    run_printer_plugin(&state, "enableBluetooth", serde_json::json!({}))
+}
+
+#[cfg(target_os = "android")]
 #[tauri::command]
 fn android_printer_list_devices(
     state: State<AndroidPrinterPlugin>,
 ) -> Result<serde_json::Value, String> {
-    state
-        .0
-        .run_mobile_plugin::<serde_json::Value>("listBluetoothDevices", serde_json::json!({}))
-        .map_err(|e| e.to_string())
+    run_printer_plugin(&state, "listBluetoothDevices", serde_json::json!({}))
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_status(state: State<AndroidPrinterPlugin>) -> Result<serde_json::Value, String> {
+    run_printer_plugin(&state, "printerConnectionStatus", serde_json::json!({}))
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_connect(
+    state: State<AndroidPrinterPlugin>,
+    address: String,
+) -> Result<serde_json::Value, String> {
+    run_printer_plugin(
+        &state,
+        "connectPrinter",
+        serde_json::json!({ "address": address }),
+    )
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_disconnect(
+    state: State<AndroidPrinterPlugin>,
+) -> Result<serde_json::Value, String> {
+    run_printer_plugin(&state, "disconnectPrinter", serde_json::json!({}))
+}
+
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidEncodeEscPosArgs {
+    png_base64: String,
+    paper_width_mm: u8,
+    feed_lines: Option<u8>,
+    cut: Option<bool>,
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_encode_escpos_png(args: AndroidEncodeEscPosArgs) -> Result<String, String> {
+    let mut bytes = printing::bytes_from_base64(&printing::escpos_from_png_base64(
+        &args.png_base64,
+        args.paper_width_mm,
+    )?)?;
+    if let Some(feed) = args.feed_lines {
+        if feed > 0 {
+            bytes.extend_from_slice(&[0x1B, 0x64, feed.min(10)]);
+        }
+    }
+    if args.cut.unwrap_or(false) {
+        bytes.extend_from_slice(&[0x1D, 0x56, 0x00]);
+    }
+    Ok(printing::encode_base64(&bytes))
 }
 
 #[cfg(target_os = "android")]
@@ -231,16 +311,14 @@ fn android_printer_print(
     state: State<AndroidPrinterPlugin>,
     args: AndroidPrintArgs,
 ) -> Result<serde_json::Value, String> {
-    state
-        .0
-        .run_mobile_plugin::<serde_json::Value>(
-            "printEscPos",
-            serde_json::json!({
-                "address": args.address,
-                "payloadBase64": args.payload_base64
-            }),
-        )
-        .map_err(|e| e.to_string())
+    run_printer_plugin(
+        &state,
+        "printEscPos",
+        serde_json::json!({
+            "address": args.address,
+            "payloadBase64": args.payload_base64
+        }),
+    )
 }
 
 #[cfg(target_os = "android")]
@@ -355,7 +433,19 @@ pub fn run() {
             printer_test_connection,
             printer_print_job,
             #[cfg(target_os = "android")]
+            android_printer_request_permissions,
+            #[cfg(target_os = "android")]
+            android_printer_enable_bluetooth,
+            #[cfg(target_os = "android")]
             android_printer_list_devices,
+            #[cfg(target_os = "android")]
+            android_printer_status,
+            #[cfg(target_os = "android")]
+            android_printer_connect,
+            #[cfg(target_os = "android")]
+            android_printer_disconnect,
+            #[cfg(target_os = "android")]
+            android_encode_escpos_png,
             #[cfg(target_os = "android")]
             android_printer_print,
             #[cfg(target_os = "android")]
@@ -368,6 +458,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::DesktopBootstrap;
+    use crate::printing;
 
     #[test]
     fn desktop_bootstrap_serializes_camel_case_for_frontend() {
@@ -381,5 +472,19 @@ mod tests {
         assert_eq!(value["platform"], "windows");
         assert_eq!(value["diagnosticsPath"], "C:\\app\\logs\\app.log");
         assert!(value.get("api_base_url").is_none());
+    }
+
+    #[test]
+    fn escpos_png_conversion_produces_gs_v0_raster() {
+        let png =
+            image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 2, image::Luma([0u8])));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        png.write_to(&mut cursor, image::ImageFormat::Png).unwrap();
+        let png_b64 = printing::encode_base64(cursor.get_ref());
+        let escpos_b64 = printing::escpos_from_png_base64(&png_b64, 58).unwrap();
+        let bytes = printing::bytes_from_base64(&escpos_b64).unwrap();
+        assert_eq!(&bytes[0..4], &[0x1D, 0x76, 0x30, 0x00]);
+        assert_eq!(bytes[4], 48);
+        assert_eq!(bytes[5], 0);
     }
 }

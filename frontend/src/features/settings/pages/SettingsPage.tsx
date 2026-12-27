@@ -11,11 +11,16 @@ import { PageHeader } from '@/components/common/PageHeader'
 import { api } from '@/lib/api'
 import { applyTheme, getTheme, type ThemeMode } from '@/lib/theme'
 import {
+  androidConnectPrinter,
+  androidDisconnectPrinter,
+  androidEnableBluetooth,
+  androidPrinterStatus,
   DEFAULT_PRINTER_CONFIG,
   discoverPrinters,
   getPrinterConfig,
   isAndroidPrinting,
   isDesktopPrinting,
+  isNativePrinting,
   printReceiptJob,
   savePrinterConfig,
   testPrinterConnection,
@@ -61,6 +66,8 @@ export function SettingsPage() {
   const [testing, setTesting] = useState(false)
   const [printingTest, setPrintingTest] = useState(false)
   const [devices, setDevices] = useState<DiscoveredPrinter[]>([])
+  const [discoveryError, setDiscoveryError] = useState<string>('')
+  const [androidConnected, setAndroidConnected] = useState(false)
   const [printerStatus, setPrinterStatus] = useState<string>('')
   const [backups, setBackups] = useState<BackupEntry[]>([])
   const [backupBusy, setBackupBusy] = useState(false)
@@ -77,7 +84,13 @@ export function SettingsPage() {
         allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true,
       })
     }).catch(() => undefined)
-    void getPrinterConfig().then(setPrinter)
+    void getPrinterConfig().then((cfg) => {
+      setPrinter(cfg)
+      if (isAndroidPrinting()) {
+        void androidPrinterStatus().then((s) => setAndroidConnected(s.connected)).catch(() => undefined)
+        void onDiscover()
+      }
+    })
     if (backupService.isNative()) void backupService.list().then(setBackups).catch(() => undefined)
   }, [])
 
@@ -96,14 +109,69 @@ export function SettingsPage() {
 
   const onDiscover = async () => {
     setDiscovering(true)
+    setDiscoveryError('')
     try {
       const found = await discoverPrinters()
       setDevices(found)
-      if (found.length === 0) toast.info('No printers detected. You can still configure manually.')
-      else toast.success(`Found ${found.length} device(s)`)
+      if (isAndroidPrinting() && found.length === 1) {
+        const only = found[0]
+        setPrinter((p) => (p.bluetoothAddress || p.printerIdentifier ? p : {
+          ...p,
+          connectionType: 'bluetooth',
+          printerIdentifier: only.identifier,
+          defaultPrinterName: only.name,
+          bluetoothAddress: only.identifier,
+        }))
+      }
+      if (found.length === 0) {
+        const msg = 'No bonded Bluetooth devices found. Pair your printer in Android Bluetooth settings first.'
+        setDiscoveryError(msg)
+        toast.info(msg)
+      } else toast.success(`Found ${found.length} bonded device(s)`)
     } catch (err: any) {
-      toast.error(err?.message || 'Printer discovery failed')
+      const msg = err?.message || 'Printer discovery failed'
+      setDiscoveryError(msg)
+      toast.error(msg)
     } finally { setDiscovering(false) }
+  }
+
+  const onConnectAndroid = async () => {
+    const address = printer.bluetoothAddress.trim() || printer.printerIdentifier.trim()
+    if (!address) { toast.error('Select a paired Bluetooth printer first.'); return }
+    setTesting(true)
+    try {
+      await savePrinterConfig(printer)
+      const res = await androidConnectPrinter(address)
+      setAndroidConnected(true)
+      const msg = `Connected to ${res.transport} (SPP channel verified)`
+      setPrinterStatus(msg)
+      toast.success(msg)
+    } catch (err: any) {
+      setAndroidConnected(false)
+      const msg = err?.message || 'Bluetooth SPP connection failed'
+      setPrinterStatus(msg)
+      toast.error(msg)
+    } finally { setTesting(false) }
+  }
+
+  const onDisconnectAndroid = async () => {
+    try {
+      await androidDisconnectPrinter()
+      setAndroidConnected(false)
+      setPrinterStatus('Bluetooth printer disconnected')
+      toast.success('Bluetooth printer disconnected')
+    } catch (err: any) {
+      toast.error(err?.message || 'Disconnect failed')
+    }
+  }
+
+  const onEnableBluetooth = async () => {
+    try {
+      const res = await androidEnableBluetooth()
+      toast.message(res.message)
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not request Bluetooth enable')
+    }
   }
 
   const onSavePrinter = async () => {
@@ -246,7 +314,7 @@ export function SettingsPage() {
         <CardHeader>
           <CardTitle>Printer / Receipt Printing</CardTitle>
           <CardDescription>
-            Configure ESC/POS receipt printing for desktop. {isDesktopPrinting() ? 'Desktop native printing is available.' : 'Web mode: settings are saved locally; native ESC/POS printing requires the desktop app.'}
+            Configure ESC/POS receipt printing. {isAndroidPrinting() ? 'Android: bonded Bluetooth SPP printers are discovered and printed natively.' : isDesktopPrinting() ? 'Desktop native printing is available.' : 'Web mode: settings are saved locally; native ESC/POS printing requires the installed app.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -260,11 +328,33 @@ export function SettingsPage() {
             ))}
           </div>
 
+          {isAndroidPrinting() && (
+            <div className="rounded-md border bg-muted/30 p-3 text-sm">
+              <p className="font-medium">Bluetooth connection: {androidConnected ? 'Connected (SPP)' : 'Not connected'}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Pairing in Android Settings is not a print connection; Connect or Test Connection opens the RFCOMM/SPP channel.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" size="sm" onClick={() => void onConnectAndroid()} disabled={testing || !printer.bluetoothAddress}>
+                  {testing ? 'Connecting...' : 'Connect'}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => void onDisconnectAndroid()} disabled={!androidConnected}>
+                  Disconnect
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {discoveryError && <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{discoveryError}</div>}
+
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => void onDiscover()} disabled={discovering || !isDesktopPrinting()}>
+            <Button type="button" variant="outline" onClick={() => void onDiscover()} disabled={discovering || !isNativePrinting()}>
               <RefreshCw className={`mr-2 size-4 ${discovering ? 'animate-spin' : ''}`} />
-              {discovering ? 'Discovering...' : 'Discover Printers'}
+              {discovering ? 'Refreshing...' : isAndroidPrinting() ? 'Refresh Paired Devices' : 'Discover Printers'}
             </Button>
+            {isAndroidPrinting() && (
+              <Button type="button" variant="outline" onClick={() => void onEnableBluetooth()}>
+                <Bluetooth className="mr-2 size-4" />Enable Bluetooth
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => void onTestConnection()} disabled={testing}>
               {testing ? 'Testing...' : 'Test Connection'}
             </Button>
@@ -288,7 +378,7 @@ export function SettingsPage() {
               <Label>Discovered device / printer</Label>
               <SearchableSelect
                 value={printer.printerIdentifier || printer.defaultPrinterName}
-                placeholder={isDesktopPrinting() || isAndroidPrinting() ? 'Select discovered printer/device' : 'Installed app required for discovery'}
+                placeholder={isNativePrinting() ? 'Select discovered printer/device' : 'Installed app required for discovery'}
                 onChange={(v) => {
                   const found = devices.find((d) => d.identifier === v || d.name === v)
                   if (found) {
