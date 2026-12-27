@@ -7,6 +7,8 @@ mod zoom;
 use std::fs;
 use std::path::PathBuf;
 
+#[cfg(target_os = "android")]
+use serde::Deserialize;
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -97,6 +99,42 @@ fn zoom_reset() -> f64 {
     zoom::ZOOM_DEFAULT
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupEntry {
+    name: String,
+    path: String,
+    size_bytes: u64,
+    modified_at: String,
+}
+
+#[tauri::command]
+fn backup_list(state: State<AppState>) -> Result<Vec<BackupEntry>, String> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&state.backup_dir).map_err(|e| e.to_string())? {
+        let entry = item.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("sqlite") {
+            continue;
+        }
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_default();
+        entries.push(BackupEntry {
+            name: entry.file_name().to_string_lossy().to_string(),
+            path: path.to_string_lossy().to_string(),
+            size_bytes: meta.len(),
+            modified_at: modified,
+        });
+    }
+    entries.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(entries)
+}
+
 #[tauri::command]
 fn backup_database(state: State<AppState>) -> Result<String, String> {
     let path = db::backup_db(&state.db_path, &state.backup_dir, "manual")?;
@@ -165,9 +203,62 @@ fn printer_print_job(
     Ok(printing::print_job(&state.data_dir, job))
 }
 
+#[cfg(target_os = "android")]
+struct AndroidPrinterPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AndroidPrintArgs {
+    address: String,
+    payload_base64: String,
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_list_devices(
+    state: State<AndroidPrinterPlugin>,
+) -> Result<serde_json::Value, String> {
+    state
+        .0
+        .run_mobile_plugin::<serde_json::Value>("listBluetoothDevices", serde_json::json!({}))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_printer_print(
+    state: State<AndroidPrinterPlugin>,
+    args: AndroidPrintArgs,
+) -> Result<serde_json::Value, String> {
+    state
+        .0
+        .run_mobile_plugin::<serde_json::Value>(
+            "printEscPos",
+            serde_json::json!({
+                "address": args.address,
+                "payloadBase64": args.payload_base64
+            }),
+        )
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("printer-bluetooth")
+                .setup(|app, api| {
+                    #[cfg(target_os = "android")]
+                    {
+                        let handle =
+                            api.register_android_plugin("com.minimart.pos", "PrinterPlugin")?;
+                        app.manage(AndroidPrinterPlugin(handle));
+                    }
+                    Ok(())
+                })
+                .build(),
+        )
         .setup(|app| {
             let (data_dir, logs_dir, media_dir, backup_dir, db_path) = app_dirs(app.handle())?;
             diagnostics::init(&logs_dir)?;
@@ -218,6 +309,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             desktop_bootstrap,
+            backup_list,
             backup_database,
             restore_database,
             log_diagnostic,
@@ -230,7 +322,11 @@ pub fn run() {
             printer_save_config,
             printer_discover,
             printer_test_connection,
-            printer_print_job
+            printer_print_job,
+            #[cfg(target_os = "android")]
+            android_printer_list_devices,
+            #[cfg(target_os = "android")]
+            android_printer_print
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

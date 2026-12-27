@@ -125,12 +125,59 @@ export async function savePrinterConfig(config: PrinterConfig): Promise<PrinterC
   return normalized
 }
 
+export function isAndroidPrinting(): boolean {
+  return isMobileTauri()
+}
+
+async function androidBluetoothPrint(address: string, payloadBase64: string): Promise<PrintResult> {
+  try {
+    const res = await tauriInvoke<{ ok: boolean; transport: string }>('android_printer_print', { address, payloadBase64 })
+    return { ok: true, message: `Printed via ${res.transport}`, transport: res.transport }
+  } catch (err: any) {
+    return { ok: false, message: err?.message || 'Android Bluetooth print failed', transport: 'android-bluetooth-spp' }
+  }
+}
+
+async function encodeTextJob(job: PrintJob): Promise<string> {
+  const lines = (job.textLines || []).join('\n') + '\n'
+  const bytes = new TextEncoder().encode('\x1b@' + lines + (job.feedLines ? '\n'.repeat(job.feedLines) : '') + (job.cut ? '\x1dV\x42\x00' : ''))
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return btoa(binary)
+}
+
 export async function discoverPrinters(): Promise<DiscoveredPrinter[]> {
+  if (isAndroidPrinting()) {
+    try {
+      const res = await tauriInvoke<{ devices?: Array<{ name: string; address: string }>; message?: string }>('android_printer_list_devices')
+      return (res.devices || []).map((d) => ({
+        name: d.name || d.address,
+        identifier: d.address,
+        connectionType: 'bluetooth',
+        status: 'bonded',
+        details: res.message || 'Paired Bluetooth device. Test print verifies ESC/POS SPP support.',
+      }))
+    } catch {
+      return []
+    }
+  }
   if (!isDesktopPrinting()) return []
   return tauriInvoke<DiscoveredPrinter[]>('printer_discover')
 }
 
 export async function testPrinterConnection(): Promise<PrinterStatus> {
+  if (isAndroidPrinting()) {
+    const config = await getPrinterConfig()
+    const address = config.bluetoothAddress.trim() || config.printerIdentifier.trim()
+    if (!address) {
+      return { connected: false, message: 'Select a paired Bluetooth printer first.', transport: 'android-bluetooth-spp', printerName: config.defaultPrinterName, identifier: '' }
+    }
+    const bytes = new TextEncoder().encode('\x1b@Mini Mart POS test\n\n')
+    let binary = ''
+    for (const b of bytes) binary += String.fromCharCode(b)
+    const res = await androidBluetoothPrint(address, btoa(binary))
+    return { connected: res.ok, message: res.message, transport: res.transport, printerName: config.defaultPrinterName, identifier: address }
+  }
   if (!isDesktopPrinting()) {
     return { connected: false, message: 'Native printer connection test is available in the desktop app only.', transport: 'web', printerName: '', identifier: '' }
   }
@@ -138,6 +185,13 @@ export async function testPrinterConnection(): Promise<PrinterStatus> {
 }
 
 export async function printReceiptJob(job: PrintJob): Promise<PrintResult> {
+  if (isAndroidPrinting()) {
+    const config = await getPrinterConfig()
+    const address = config.bluetoothAddress.trim() || config.printerIdentifier.trim()
+    if (!address) return { ok: false, message: 'No Bluetooth printer address configured. Select a paired printer in Printer settings.', transport: 'android-bluetooth-spp' }
+    const payloadBase64 = job.rasterBase64 || await encodeTextJob(job)
+    return androidBluetoothPrint(address, payloadBase64)
+  }
   if (!isDesktopPrinting()) {
     return { ok: false, message: 'Native ESC/POS printing is available in the desktop app only.', transport: 'web' }
   }

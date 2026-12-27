@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Monitor, Moon, Printer, RefreshCw, Sun, Usb, Wifi, Bluetooth } from 'lucide-react'
+import { Database, Monitor, Moon, Printer, RefreshCw, Sun, Usb, Wifi, Bluetooth } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -14,6 +14,7 @@ import {
   DEFAULT_PRINTER_CONFIG,
   discoverPrinters,
   getPrinterConfig,
+  isAndroidPrinting,
   isDesktopPrinting,
   printReceiptJob,
   savePrinterConfig,
@@ -23,6 +24,7 @@ import {
   type PrinterConnectionType,
 } from '@/lib/printer'
 import { renderReceiptPngBase64 } from '@/lib/receipt'
+import { backupService, type BackupEntry } from '@/lib/backup'
 
 const themes: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: 'အလင်း', icon: Sun },
@@ -37,7 +39,7 @@ const connectionOptions: { value: PrinterConnectionType; label: string; icon: ty
   { value: 'system', label: 'System Printer', icon: Printer },
 ]
 
-type SettingsTab = 'general' | 'printer' | 'appearance'
+type SettingsTab = 'general' | 'printer' | 'appearance' | 'backup'
 
 export function SettingsPage() {
   const [tab, setTab] = useState<SettingsTab>('general')
@@ -60,6 +62,8 @@ export function SettingsPage() {
   const [printingTest, setPrintingTest] = useState(false)
   const [devices, setDevices] = useState<DiscoveredPrinter[]>([])
   const [printerStatus, setPrinterStatus] = useState<string>('')
+  const [backups, setBackups] = useState<BackupEntry[]>([])
+  const [backupBusy, setBackupBusy] = useState(false)
 
   useEffect(() => {
     api.get('/settings').then((r) => {
@@ -74,6 +78,7 @@ export function SettingsPage() {
       })
     }).catch(() => undefined)
     void getPrinterConfig().then(setPrinter)
+    if (backupService.isNative()) void backupService.list().then(setBackups).catch(() => undefined)
   }, [])
 
   const set = (k: string, v: string | boolean) => {
@@ -178,6 +183,7 @@ export function SettingsPage() {
     { id: 'general', label: 'General' },
     { id: 'printer', label: 'Printer' },
     { id: 'appearance', label: 'Appearance' },
+    { id: 'backup', label: 'Backup / Restore' },
   ]
 
   return (
@@ -282,12 +288,13 @@ export function SettingsPage() {
               <Label>Discovered device / printer</Label>
               <SearchableSelect
                 value={printer.printerIdentifier || printer.defaultPrinterName}
-                placeholder={isDesktopPrinting() ? 'Select discovered printer/device' : 'Desktop app required for discovery'}
+                placeholder={isDesktopPrinting() || isAndroidPrinting() ? 'Select discovered printer/device' : 'Installed app required for discovery'}
                 onChange={(v) => {
                   const found = devices.find((d) => d.identifier === v || d.name === v)
                   if (found) {
                     setP('printerIdentifier', found.identifier)
                     setP('defaultPrinterName', found.name)
+                    if (found.connectionType === 'bluetooth' && /^[0-9A-Fa-f:]{17}$/.test(found.identifier)) setP('bluetoothAddress', found.identifier)
                     if (found.connectionType === 'bluetooth' || found.connectionType === 'usb' || found.connectionType === 'system' || found.connectionType === 'network') {
                       setP('connectionType', found.connectionType as PrinterConnectionType)
                     }
@@ -387,10 +394,46 @@ export function SettingsPage() {
 
           <div className="rounded-md border border-amber-300/60 bg-amber-50/50 p-3 text-xs text-amber-900 dark:text-amber-200">
             <p className="font-medium">Bluetooth note for APRINTER / ESC-POS devices</p>
-            <p className="mt-1">Windows: pair the printer and use its Bluetooth SPP COM port. macOS: pairing or /dev/cu.* visibility does not guarantee a working RFCOMM print channel; if test print fails, use USB/LAN or a system printer driver.</p>
+            <p className="mt-1">Android: pair the printer in Android Bluetooth settings, then Discover and select it to print ESC/POS over Bluetooth SPP (grant Nearby Devices permission). Windows: pair and select the Bluetooth SPP COM port. macOS: pairing or /dev/cu.* visibility does not guarantee a working RFCOMM print channel; use USB/LAN or a system printer if needed.</p>
           </div>
 
           {printer.lastError && <p className="text-xs text-destructive">Last saved error: {printer.lastError}</p>}
+        </CardContent>
+      </Card>
+      )}
+
+      {tab === 'backup' && (
+      <Card className="max-w-4xl">
+        <CardHeader><CardTitle>Database Backup / Restore</CardTitle><CardDescription>Local offline SQLite database backup and restore</CardDescription></CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">Backups are stored inside the app's private data directory and never leave the device.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
+              setBackupBusy(true)
+              try {
+                await backupService.create()
+                setBackups(await backupService.list())
+                toast.success('Backup created')
+              } catch (err: any) { toast.error(err?.message || 'Backup failed') } finally { setBackupBusy(false) }
+            }}><Database className="mr-2 size-4" />Create Backup</Button>
+            <Button type="button" variant="outline" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
+              setBackupBusy(true)
+              try { setBackups(await backupService.list()) } catch (err: any) { toast.error(err?.message || 'Cannot load backups') } finally { setBackupBusy(false) }
+            }}><RefreshCw className="mr-2 size-4" />Refresh</Button>
+          </div>
+          {!backupService.isNative() && <p className="text-xs text-amber-700 dark:text-amber-300">Backup/restore requires the installed Tauri desktop or Android app.</p>}
+          <div className="space-y-2">
+            {backups.length === 0 ? <p className="text-sm text-muted-foreground">No backups yet.</p> : backups.map((b) => (
+              <div key={b.path} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
+                <div><p className="font-medium">{b.name}</p><p className="text-xs text-muted-foreground">{Math.round(b.sizeBytes / 1024)} KB · {b.modifiedAt ? new Date(Number(b.modifiedAt) * 1000).toLocaleString() : ''}</p></div>
+                <Button type="button" variant="outline" disabled={backupBusy} onClick={async () => {
+                  if (!window.confirm(`Restore ${b.name}? Current data will be backed up first, then replaced.`)) return
+                  setBackupBusy(true)
+                  try { await backupService.restore(b.path); toast.success('Database restored. Reloading...'); setTimeout(() => window.location.reload(), 700) } catch (err: any) { toast.error(err?.message || 'Restore failed') } finally { setBackupBusy(false) }
+                }}>Restore</Button>
+              </div>
+            ))}
+          </div>
         </CardContent>
       </Card>
       )}
