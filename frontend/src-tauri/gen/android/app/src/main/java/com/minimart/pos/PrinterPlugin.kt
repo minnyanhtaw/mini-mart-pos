@@ -155,12 +155,12 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                         val btClass: BluetoothClass? = try { device.bluetoothClass } catch (_: Exception) { null }
                         item.put("deviceClass", btClass?.deviceClass ?: 0)
                         item.put("majorDeviceClass", btClass?.majorDeviceClass ?: 0)
-                        devices.add(item)
+                        devices.put(item)
                     }
                     result.put("supported", true)
                     result.put("enabled", true)
                     result.put("devices", devices)
-                    result.put("message", if (devices.isEmpty()) "No bonded Bluetooth devices found. Pair your printer in Android Bluetooth settings first." else "Found ${devices.size} bonded Bluetooth device(s).")
+                    result.put("message", if (devices.length() == 0) "No bonded Bluetooth devices found. Pair your printer in Android Bluetooth settings first." else "Found ${devices.length()} bonded Bluetooth device(s).")
                     invoke.resolve(result)
                 } catch (e: Exception) {
                     invoke.reject("Bluetooth device listing failed: ${e.message ?: "unknown error"}")
