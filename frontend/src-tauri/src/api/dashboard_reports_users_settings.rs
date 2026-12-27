@@ -853,6 +853,8 @@ mod tests {
             let media_dir = dir.join("media");
             fs::create_dir_all(&media_dir).unwrap();
             db::initialize(&db_path, &dir.join("backups")).unwrap();
+            let mut conn = db::open_connection(&db_path).unwrap();
+            db::seed_demo_data(&mut conn).unwrap();
             let state = Arc::new(ApiState {
                 conn: Mutex::new(db::open_connection(&db_path).unwrap()),
                 media_dir,

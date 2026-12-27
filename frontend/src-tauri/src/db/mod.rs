@@ -1,5 +1,6 @@
 mod schema;
 mod seed;
+pub use seed::{seed_demo_data, seed_if_empty};
 
 use rusqlite::Connection;
 use std::collections::HashSet;

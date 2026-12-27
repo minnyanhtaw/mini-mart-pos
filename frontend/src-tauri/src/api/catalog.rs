@@ -1697,6 +1697,7 @@ mod tests {
             fs::create_dir_all(&media_dir).unwrap();
             db::initialize(&db_path, &dir.join("backups")).unwrap();
             let mut conn = db::open_connection(&db_path).unwrap();
+            db::seed_demo_data(&mut conn).unwrap();
             let login = super::super::login(
                 &mut conn,
                 br#"{"email":"admin@gmail.com","password":"asdffdsa"}"#,

@@ -194,6 +194,14 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
     )
     .map_err(|e| e.to_string())?;
 
+    for (slug, name) in CATEGORIES {
+        tx.execute(
+            "INSERT OR IGNORE INTO categories (name, slug, is_active) VALUES (?1, ?2, 1)",
+            params![name, slug],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     Ok(admin_id)
 }
 
@@ -215,7 +223,7 @@ fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), St
 
     for (slug, name) in CATEGORIES {
         tx.execute(
-            "INSERT INTO categories (name, slug, is_active) VALUES (?1, ?2, 1)",
+            "INSERT OR IGNORE INTO categories (name, slug, is_active) VALUES (?1, ?2, 1)",
             params![name, slug],
         )
         .map_err(|e| e.to_string())?;
@@ -327,8 +335,16 @@ pub fn seed_if_empty(conn: &mut Connection) -> Result<bool, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let admin_id = seed_admin_and_permissions(&tx)?;
 
-    seed_demo_catalog(&tx, admin_id)?;
-
     tx.commit().map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+pub fn seed_demo_data(conn: &mut Connection) -> Result<(), String> {
+    let admin_id: i64 = conn
+        .query_row("SELECT id FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    seed_demo_catalog(&tx, admin_id)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
 }
