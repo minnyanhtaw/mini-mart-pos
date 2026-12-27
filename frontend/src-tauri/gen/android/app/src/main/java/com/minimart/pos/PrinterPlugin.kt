@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-private const val CONNECT_TIMEOUT_SECONDS = 12L
+private const val CONNECT_TIMEOUT_SECONDS = 8L
+private const val RFCOMM_CHANNEL = 1
 
 @InvokeArg
 internal class PrinterAddressArgs {
@@ -282,32 +283,63 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
         val adapter = adapterOrErrorOrThrow()
         @Suppress("MissingPermission")
         val device: BluetoothDevice = adapter.getRemoteDevice(address)
-        @Suppress("MissingPermission")
-        adapter.cancelDiscovery()
-        @Suppress("MissingPermission")
-        val candidate = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            ?: throw IOException("Bluetooth SPP service is not supported by $address")
-        val future = connectExecutor.submit { candidate.connect() }
-        try {
-            future.get(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        } catch (e: TimeoutException) {
-            try { candidate.close() } catch (_: Exception) { }
-            throw IOException("Connection timed out after ${CONNECT_TIMEOUT_SECONDS}s (pairing alone does not guarantee an SPP channel)")
-        } catch (e: Exception) {
-            try { candidate.close() } catch (_: Exception) { }
-            val cause = e.cause ?: e
-            throw IOException(cause.message ?: "Unable to open Bluetooth SPP connection")
+        val strategies = listOf(
+            "SPP UUID" to {
+                @Suppress("MissingPermission")
+                device.createRfcommSocketToServiceRecord(SPP_UUID)
+            },
+            "RFCOMM channel $RFCOMM_CHANNEL" to {
+                @Suppress("MissingPermission")
+                device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                    .invoke(device, RFCOMM_CHANNEL) as BluetoothSocket
+            },
+            "insecure SPP UUID" to {
+                @Suppress("MissingPermission")
+                device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+            },
+            "insecure RFCOMM channel $RFCOMM_CHANNEL" to {
+                @Suppress("MissingPermission")
+                device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                    .invoke(device, RFCOMM_CHANNEL) as BluetoothSocket
+            }
+        )
+        val failures = mutableListOf<String>()
+        for ((label, factory) in strategies) {
+            @Suppress("MissingPermission")
+            adapter.cancelDiscovery()
+            val candidate = try {
+                factory()
+            } catch (e: Exception) {
+                val cause = e.cause ?: e
+                failures.add("$label: ${cause.message ?: "unavailable"}")
+                continue
+            } ?: run {
+                failures.add("$label: null socket")
+                continue
+            }
+            var future: java.util.concurrent.Future<*>? = null
+            try {
+                future = connectExecutor.submit { candidate.connect() }
+                future.get(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                if (!candidate.isConnected) throw IOException("socket closed immediately after connect")
+                val out = candidate.outputStream
+                    ?: throw IOException("SPP output stream is unavailable")
+                out.flush()
+                socket = candidate
+                connectedAddress = address
+                return
+            } catch (e: TimeoutException) {
+                future?.cancel(true)
+                try { candidate.close() } catch (_: Exception) { }
+                failures.add("$label: timed out after ${CONNECT_TIMEOUT_SECONDS}s")
+            } catch (e: Exception) {
+                future?.cancel(true)
+                try { candidate.close() } catch (_: Exception) { }
+                val cause = e.cause ?: e
+                failures.add("$label: ${cause.message ?: "connection failed"}")
+            }
         }
-        try {
-            val handshake = byteArrayOf(0x1B, 0x40)
-            candidate.outputStream.write(handshake)
-            candidate.outputStream.flush()
-        } catch (e: Exception) {
-            try { candidate.close() } catch (_: Exception) { }
-            throw IOException("SPP socket opened but ESC/POS channel is not writable: ${e.message ?: "unknown error"}")
-        }
-        socket = candidate
-        connectedAddress = address
+        throw IOException("Bluetooth SPP connection failed for $address after ${strategies.size} attempts (${failures.joinToString("; ")})")
     }
 
     private fun adapterOrErrorOrThrow(): BluetoothAdapter {

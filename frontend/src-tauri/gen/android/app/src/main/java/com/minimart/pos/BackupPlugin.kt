@@ -60,7 +60,7 @@ class BackupPlugin(private val activity: Activity) : Plugin(activity) {
     fun onExportBackupResult(invoke: Invoke, result: ActivityResult) {
         val source = pendingExportSource
         pendingExportSource = null
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.uri else null
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
         if (source == null || uri == null) {
             invoke.reject("Backup export was cancelled")
             return
@@ -119,7 +119,7 @@ class BackupPlugin(private val activity: Activity) : Plugin(activity) {
     fun onImportBackupResult(invoke: Invoke, result: ActivityResult) {
         val target = pendingImportTarget
         pendingImportTarget = null
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.uri else null
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
         if (target == null || uri == null) {
             invoke.reject("Backup import was cancelled")
             return
