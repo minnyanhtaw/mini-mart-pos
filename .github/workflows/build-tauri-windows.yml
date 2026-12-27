@@ -1,0 +1,72 @@
+name: Build Tauri Windows
+
+on:
+  push:
+    branches: ['tauri/windows-ci']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Rust tests
+        run: cargo test --manifest-path frontend/src-tauri/Cargo.toml
+      - name: Frontend checks and build
+        working-directory: frontend
+        run: npx tsc -b && npm run lint && npm run build
+      - name: Offline bundle audit
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Recurse -File dist | Where-Object { $_.Extension -in '.html','.js','.css','.json' }
+          $matches = $files | Select-String -Pattern 'fonts\.googleapis\.com','fonts\.gstatic\.com','api\.minimart','localhost:8000','127\.0\.0\.1:8000'
+          if ($matches) { throw "External URL found in offline bundle:`n$matches" }
+          Write-Output "Offline bundle audit passed ($($files.Count) files)"
+      - name: Build Windows installers
+        working-directory: frontend
+        run: npm run build:tauri -- --bundles nsis,msi
+      - name: Windows NSIS installer regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-ChildItem -Path frontend/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'NSIS installer not found' }
+          & ./scripts/verify-tauri-windows.ps1 -Installer $setup.FullName -InstallDir (Join-Path $env:TEMP 'mini-mart-tauri-ci-nsis')
+      - name: Windows MSI installer regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem -Path frontend/src-tauri/target/release/bundle/msi -Filter '*.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'MSI installer not found' }
+          & ./scripts/verify-tauri-windows.ps1 -Installer $msi.FullName -InstallDir (Join-Path $env:TEMP 'mini-mart-tauri-ci-msi')
+      - name: Build Windows diagnostic installers
+        working-directory: frontend
+        run: npm run build:tauri:diagnostic -- --bundles nsis,msi
+      - name: Release Windows installers
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('tauri-win-ci-{0}', github.run_id) }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Tauri Windows CI build {0}', github.run_id) }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          fail_on_unmatched_files: true
+          files: |
+            frontend/src-tauri/target/release/bundle/nsis/*-setup.exe
+            frontend/src-tauri/target/release/bundle/msi/*.msi

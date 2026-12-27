@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Printer } from 'lucide-react'
+import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
+import { useKeyboardSettings } from '@/hooks/useKeyboardSettings'
+import { isEditableElement, isEnterKey, matchesPrintShortcut } from '@/lib/keyboard-settings'
 import { paymentMethodLabel, type Sale } from '../hooks/useSales'
+import { getPrinterConfig, isNativePrinting, printReceiptJob, printerErrorMessage } from '@/lib/printer'
+import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
@@ -19,13 +24,86 @@ type ReceiptSettings = {
 
 export function SaleDetailPage() {
   const { id } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [keyboard] = useKeyboardSettings()
   const [sale, setSale] = useState<Sale | null>(null)
   const [shop, setShop] = useState<ReceiptSettings>({})
+  const [loadedKey, setLoadedKey] = useState('')
+  const [printing, setPrinting] = useState(false)
+  const autoReprintedRef = useRef(false)
 
   useEffect(() => {
-    api.get(`/sales/${id}`).then((r) => setSale(r.data)).catch(() => undefined)
-    api.get('/settings/receipt').then((r) => setShop(r.data.data || {})).catch(() => undefined)
+    let active = true
+    autoReprintedRef.current = false
+    Promise.all([
+      api.get(`/sales/${id}`).then((r) => r.data as Sale).catch(() => null),
+      api.get('/settings/receipt').then((r) => (r.data.data || {}) as ReceiptSettings).catch(() => ({})),
+    ]).then(([loadedSale, loadedShop]) => {
+      if (!active) return
+      setSale(loadedSale)
+      setShop(loadedShop)
+      setLoadedKey(String(id))
+    })
+    return () => { active = false }
   }, [id])
+
+  const onNativePrint = useCallback(async () => {
+    if (!sale) return
+    if (!isNativePrinting()) {
+      window.print()
+      return
+    }
+    setPrinting(true)
+    try {
+      const config = await getPrinterConfig()
+      const receipt = receiptDataFromSale(sale, { ...shop, receipt_footer: config.receiptFooter || shop.receipt_footer })
+      const rasterBase64 = await renderReceiptPngBase64(receipt, config)
+      const result = await printReceiptJob({
+        rasterBase64,
+        cut: true,
+        feedLines: 3,
+        copies: config.copies,
+        jobId: `sale-${sale.id}-${Date.now()}`,
+      })
+      if (result.ok) toast.success(result.message)
+      else toast.error(result.message)
+    } catch (err: unknown) {
+      toast.error(printerErrorMessage(err))
+    } finally {
+      setPrinting(false)
+    }
+  }, [sale, shop])
+
+  const printRef = useRef(onNativePrint)
+  useEffect(() => { printRef.current = onNativePrint }, [onNativePrint])
+
+  useEffect(() => {
+    if (!keyboard.shortcutsEnabled) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (matchesPrintShortcut(event.key, keyboard)) {
+        event.preventDefault()
+        void printRef.current()
+        return
+      }
+      if (isEnterKey(event.key) && !event.shiftKey && !isEditableElement(event.target)
+        && !(event.target instanceof HTMLElement && event.target.closest('button, a, [role="button"]'))) {
+        event.preventDefault()
+        navigate('/pos')
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [keyboard, navigate])
+
+  useEffect(() => {
+    if (autoReprintedRef.current || !sale || loadedKey !== String(id)) return
+    const state = location.state as { reprint?: boolean } | null
+    if (!state?.reprint) return
+    autoReprintedRef.current = true
+    void printRef.current()
+  }, [sale, loadedKey, id, location.state])
 
   if (!sale) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
 
@@ -35,7 +113,7 @@ export function SaleDetailPage() {
     <div className="space-y-5">
       <div className="print:hidden space-y-5">
         <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းအားများ', to: '/sales' }, { label: sale.invoice_no }]} />
-        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<Button onClick={() => window.print()}><Printer className="mr-1 size-4" />Print</Button>} />
+        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<div className="flex gap-2"><Button variant="outline" onClick={() => window.print()}><Printer className="mr-1 size-4" />Browser Print</Button><Button onClick={() => void onNativePrint()} disabled={printing} title={keyboard.shortcutsEnabled ? `Shortcut: ${keyboard.printShortcut}` : undefined}><Printer className="mr-1 size-4" />{printing ? 'Printing...' : (isNativePrinting() ? 'Print Receipt' : 'Print')}{keyboard.shortcutsEnabled ? ` (${keyboard.printShortcut})` : ''}</Button></div>} />
       </div>
 
       <div className="flex justify-center">
@@ -109,8 +187,9 @@ export function SaleDetailPage() {
         </div>
       </div>
 
-      <div className="print:hidden">
+      <div className="print:hidden flex flex-wrap items-center gap-3">
         <Button variant="outline" asChild><Link to="/sales">ရောင်းအားများသို့ ပြန်သွားမည်</Link></Button>
+        {keyboard.shortcutsEnabled && <p className="text-xs text-muted-foreground">Enter → အသစ်ရောင်းချမည် · {keyboard.printShortcut} → ဘောက်ချာပုံနှိပ်မည်</p>}
       </div>
     </div>
   )

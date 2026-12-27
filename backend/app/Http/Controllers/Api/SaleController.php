@@ -37,6 +37,9 @@ class SaleController extends Controller
         if ($request->filled('customer_id')) {
             $q->where('customer_id', $request->integer('customer_id'));
         }
+        if ($request->filled('sale_type')) {
+            $q->where('sale_type', $request->string('sale_type'));
+        }
         if ($request->filled('date_from')) {
             $q->whereDate('created_at', '>=', $request->string('date_from'));
         }
@@ -48,6 +51,15 @@ class SaleController extends Controller
             ? $request->string('sort')->toString() : 'created_at';
         $dir = $request->string('dir')->toString() === 'asc' ? 'asc' : 'desc';
         $q->orderBy($sort, $dir);
+
+        if ($request->boolean('all')) {
+            $sales = $q->get();
+            foreach ($sales as $sale) {
+                $this->salePayload($sale);
+            }
+
+            return response()->json(['data' => $sales, 'total' => $sales->count()]);
+        }
 
         return response()->json($q->paginate($request->integer('per_page', 10))->withQueryString());
     }
@@ -153,6 +165,7 @@ class SaleController extends Controller
                 'customer_id' => $data['customer_id'] ?? null,
                 'user_id' => $request->user()->id,
                 'status' => 'completed',
+                'sale_type' => in_array($data['sale_type'] ?? 'retail', ['retail', 'wholesale'], true) ? ($data['sale_type'] ?? 'retail') : 'retail',
                 'subtotal' => $subtotal,
                 'discount_amount' => $saleDiscount,
                 'grand_total' => $grandTotal,
@@ -332,6 +345,7 @@ class SaleController extends Controller
             'payments.*.method' => ['required', 'string', 'in:cash,card,transfer'],
             'payments.*.amount' => ['required', 'integer', 'min:1'],
             'note' => ['nullable', 'string', 'max:1000'],
+            'sale_type' => ['nullable', 'string', 'in:retail,wholesale'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.product_id' => ['required', 'exists:products,id'],
             'items.*.unit_id' => ['nullable', 'exists:units,id'],

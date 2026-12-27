@@ -1,0 +1,64 @@
+name: Diagnose Tauri Windows
+
+on:
+  push:
+    branches: [tauri/windows-ci]
+  workflow_dispatch:
+
+jobs:
+  build-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Rust tests
+        run: cargo test --manifest-path frontend/src-tauri/Cargo.toml
+      - name: Frontend checks and build
+        working-directory: frontend
+        run: npx tsc -b && npm run lint && npm run build
+      - name: Build Windows diagnostic installers
+        working-directory: frontend
+        run: npm run build:tauri:diagnostic
+      - name: Locate and validate diagnostic installers
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundleDir = Join-Path -Path "$env:GITHUB_WORKSPACE/frontend" -ChildPath 'src-tauri/target/release/bundle'
+          Write-Host "Bundle directory: $bundleDir"
+
+          $exe = Get-ChildItem -Path $bundleDir -Filter 'Mini Mart POS (Diagnostic)_*_x64-setup.exe' -Recurse | Select-Object -First 1
+          $msi = Get-ChildItem -Path $bundleDir -Filter 'Mini Mart POS (Diagnostic)_*_x64_en-US.msi' -Recurse | Select-Object -First 1
+
+          if (-not $exe) {
+            throw "Diagnostic NSIS installer not found in $bundleDir"
+          }
+          if (-not $msi) {
+            throw "Diagnostic MSI installer not found in $bundleDir"
+          }
+
+          Write-Host "Diagnostic EXE: $($exe.FullName)"
+          Write-Host "Diagnostic MSI: $($msi.FullName)"
+
+          echo "DIAGNOSTIC_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+          echo "DIAGNOSTIC_MSI=$($msi.FullName)" >> $env:GITHUB_ENV
+      - name: Upload diagnostic installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mart-pos-windows-diagnostic
+          path: |
+            ${{ env.DIAGNOSTIC_EXE }}
+            ${{ env.DIAGNOSTIC_MSI }}
+          retention-days: 14

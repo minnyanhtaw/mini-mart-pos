@@ -4,7 +4,7 @@ import { api } from '@/lib/api'
 import { useDebounce } from '@/hooks/useDebounce'
 
 export type Product = {
-  id: number; name: string; sku?: string | null; barcode?: string | null; image_url?: string | null
+  id: number; name: string; sku?: string | null; barcode?: string | null; image_url?: string | null; image_path?: string | null
   selling_price: string; purchase_price: string; wholesale_price?: string; stock: string; min_stock: string
   is_active: boolean; category_id?: number | null; unit_id?: number | null
   category?: { id: number; name: string } | null

@@ -3,7 +3,8 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { Eye, EyeOff, Store } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { getStoredUser, setSession } from '@/lib/auth'
+import { getStoredToken, getStoredUser, hasStoredSession, setSession } from '@/lib/auth'
+import { recordDiagnostic } from '@/lib/tauri'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -17,14 +18,14 @@ export function LoginPage() {
   const [errors, setErrors] = useState<{ email?: string; password?: string }>({})
   const [loading, setLoading] = useState(false)
 
-  const token = localStorage.getItem('token')
+  const token = getStoredToken()
   const user = getStoredUser()
 
   useEffect(() => {
     if (!token || !user) document.getElementById('email')?.focus()
   }, [token, user])
 
-  if (token && user) return <Navigate to="/" replace />
+  if (hasStoredSession()) return <Navigate to="/" replace />
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -47,13 +48,15 @@ export function LoginPage() {
     } catch (err: any) {
       const resp = err.response?.data
       const fieldErrors = resp?.errors
+      const detail = err instanceof Error ? err.message : String(err)
+      recordDiagnostic('login', 'Login failed', detail.slice(0, 500))
       if (fieldErrors?.email?.[0] || fieldErrors?.password?.[0]) {
         setErrors({
           email: fieldErrors.email?.[0],
           password: fieldErrors.password?.[0],
         })
       }
-      toast.error(resp?.message || 'အကောင့်ဝင်ရောက်၍ မရပါ')
+      toast.error(resp?.message || detail || 'အကောင့်ဝင်ရောက်၍ မရပါ')
     } finally {
       setLoading(false)
     }

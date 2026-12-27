@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { clearSession } from '@/lib/auth'
 import { api } from '@/lib/api'
+import { recordDiagnostic } from '@/lib/tauri'
 
 export function DashboardLayout() {
   const navigate = useNavigate()
@@ -20,7 +21,11 @@ export function DashboardLayout() {
 
   const onLogout = async () => {
     setLogoutOpen(false)
-    try { await api.post('/logout') } catch {}
+    try {
+      await api.post('/logout')
+    } catch (err) {
+      recordDiagnostic('logout', 'Logout API request failed', err instanceof Error ? err.message : String(err))
+    }
     clearSession()
     navigate('/login')
   }

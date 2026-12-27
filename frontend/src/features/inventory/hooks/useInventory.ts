@@ -14,8 +14,8 @@ export function useInventory() {
   const page = Number(params.get('page') || '1')
   const stockStatus = params.get('stock_status') ?? ''
   const categoryId = params.get('category_id') ?? ''
-  const sort = params.get('sort') ?? 'name'
-  const dir = (params.get('dir') === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc'
+  const sort = params.get('sort') ?? 'created_at'
+  const dir = (params.get('dir') === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc'
   const q = params.get('q') ?? ''
   const [search, setSearch] = useState(q)
   const debounced = useDebounce(search)
@@ -52,7 +52,7 @@ export function useInventory() {
 
   const toggleSort = (column: string) => {
     if (sort === column) update({ dir: dir === 'asc' ? 'desc' : 'asc', page: undefined })
-    else update({ sort: column, dir: 'asc', page: undefined })
+    else update({ sort: column, dir: column === 'created_at' ? 'desc' : 'asc', page: undefined })
   }
 
   return {

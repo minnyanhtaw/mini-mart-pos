@@ -6,5 +6,7 @@ vendor/
 dist/
 release/
 frontend/resources/win/
+frontend/src-tauri/target/
+frontend/src-tauri/gen/schemas/
 *.log
 .DS_Store

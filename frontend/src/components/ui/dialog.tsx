@@ -49,14 +49,17 @@ function DialogContent({
   className,
   children,
   onOpenAutoFocus,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content>) {
+  const previousFocus = React.useRef<HTMLElement | null>(null)
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         onOpenAutoFocus={(e) => {
+          previousFocus.current = document.activeElement as HTMLElement | null
           onOpenAutoFocus?.(e)
           if (e.defaultPrevented) return
           const target = (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('[data-autofocus="true"]')
@@ -64,6 +67,18 @@ function DialogContent({
             e.preventDefault()
             target.focus()
             if (target instanceof HTMLInputElement) target.select()
+          }
+        }}
+        onCloseAutoFocus={(e) => {
+          onCloseAutoFocus?.(e)
+          if (e.defaultPrevented) return
+          const restore = document.querySelector<HTMLElement>('[data-focus-restore="true"]')
+          if (restore && restore.isConnected) {
+            e.preventDefault()
+            restore.focus()
+          } else if (previousFocus.current?.isConnected) {
+            e.preventDefault()
+            previousFocus.current.focus()
           }
         }}
         className={cn(

@@ -1,0 +1,152 @@
+name: Build Android (Tauri)
+
+on:
+  push:
+    branches: [tauri/windows-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CI: 'true'
+      RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+      HAS_ANDROID_SIGNING: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK/NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;28.2.13676358
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Export NDK paths
+        shell: bash
+        run: |
+          set -euxo pipefail
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri -> target
+
+      - name: Install Linux dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Install Tauri CLI
+        working-directory: frontend
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Build Android debug APK
+        working-directory: frontend
+        run: npx tauri android build --debug --apk --target aarch64 --ci
+
+      - name: Collect debug APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p android-artifacts/debug
+          find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/debug/*' -print -exec cp {} android-artifacts/debug/ \;
+          ls -la android-artifacts/debug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mart-pos-android-debug-apk
+          path: android-artifacts/debug/*.apk
+          if-no-files-found: error
+
+      - name: Prepare signing keystore
+        if: env.HAS_ANDROID_SIGNING == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          cat > frontend/src-tauri/gen/android/keystore.properties <<PROPS
+          storeFile=$KEYSTORE_PATH
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          PROPS
+
+      - name: Build Android release APK
+        working-directory: frontend
+        run: npx tauri android build --apk --target aarch64 --ci
+
+      - name: Collect release APK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p android-artifacts/release
+          find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' -print -exec cp {} android-artifacts/release/ \;
+          ls -la android-artifacts/release
+
+      - name: Upload signed release APK
+        if: env.HAS_ANDROID_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mart-pos-android-release-signed-apk
+          path: android-artifacts/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload unsigned release APK (signing secrets not configured)
+        if: env.HAS_ANDROID_SIGNING != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini-mart-pos-android-release-unsigned-apk
+          path: android-artifacts/release/*.apk
+          if-no-files-found: error

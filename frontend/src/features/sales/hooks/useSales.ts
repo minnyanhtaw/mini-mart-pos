@@ -32,6 +32,7 @@ export type Sale = {
   customer_id?: number | null
   user_id: number
   status: string
+  sale_type?: string
   subtotal: string
   discount_amount: string
   grand_total: string
@@ -64,6 +65,7 @@ export function useSales() {
 
   const page = Number(params.get('page') || '1')
   const paymentStatus = params.get('payment_status') ?? ''
+  const saleType = params.get('sale_type') ?? ''
   const sort = params.get('sort') ?? 'created_at'
   const dir = (params.get('dir') === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc'
   const q = params.get('q') ?? ''
@@ -90,12 +92,12 @@ export function useSales() {
     setLoading(true)
     try {
       const { data } = await api.get('/sales', {
-        params: { search: q || undefined, payment_status: paymentStatus || undefined, sort, dir, page, per_page: 10 },
+        params: { search: q || undefined, payment_status: paymentStatus || undefined, sale_type: saleType || undefined, sort, dir, page, per_page: 10 },
       })
       setItems(data.data)
       setMeta({ current_page: data.current_page, last_page: data.last_page, total: data.total })
     } finally { setLoading(false) }
-  }, [q, paymentStatus, sort, dir, page])
+  }, [q, paymentStatus, saleType, sort, dir, page])
 
   useEffect(() => { void load() }, [load])
 
@@ -107,6 +109,7 @@ export function useSales() {
   return {
     items, loading, search, setSearch,
     paymentStatus, setPaymentStatus: (v: string) => update({ payment_status: v || undefined, page: undefined }),
+    saleType, setSaleType: (v: string) => update({ sale_type: v || undefined, page: undefined }),
     sort, dir, toggleSort,
     page, setPage: (p: number) => update({ page: p > 1 ? String(p) : undefined }),
     meta, load,

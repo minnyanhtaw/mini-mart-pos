@@ -11,11 +11,17 @@
     "dev:desktop": "concurrently -k \"vite\" \"wait-on tcp:5173 && VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
     "build:desktop": "tsc -b && vite build && electron-builder",
     "build:win": "tsc -b && vite build && electron-builder --win nsis --publish never",
-    "electron": "electron ."
+    "electron": "electron .",
+    "tauri": "tauri",
+    "dev:tauri": "tauri dev",
+    "build:tauri": "tauri build",
+    "build:tauri:diagnostic": "tauri build --config src-tauri/tauri.diagnostic.conf.json"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "axios": "^1.23.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -33,6 +39,7 @@
     "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -69,9 +76,18 @@
         "nsis"
       ],
       "extraResources": [
-        { "from": "resources/win/backend", "to": "backend" },
-        { "from": "resources/win/php", "to": "php" },
-        { "from": "resources/win/scripts", "to": "scripts" }
+        {
+          "from": "resources/win/backend",
+          "to": "backend"
+        },
+        {
+          "from": "resources/win/php",
+          "to": "php"
+        },
+        {
+          "from": "resources/win/scripts",
+          "to": "scripts"
+        }
       ]
     },
     "nsis": {

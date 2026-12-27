@@ -24,7 +24,7 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState<{ productId?: boolean; quantity?: boolean }>({})
 
-  useEffect(() => { api.get('/products', { params: { all: 1, status: 'active' } }).then((r) => setProducts(r.data.data || r.data || [])).catch(() => undefined) }, [])
+  useEffect(() => { api.get('/products', { params: { all: 1, status: 'active', sort: 'created_at', dir: 'desc' } }).then((r) => setProducts(r.data.data || r.data || [])).catch(() => undefined) }, [])
 
   useEffect(() => {
     if (!productId) {

@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import axios from 'axios'
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { api } from '@/lib/api'
+import { recordDiagnostic } from '@/lib/tauri'
+import { AlertTriangle } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { SearchableSelect } from '@/components/ui/searchable-select'
@@ -22,16 +26,76 @@ const dailyConfig: ChartConfig = {
   sales: { label: 'ရောင်းအား', color: 'var(--color-chart-1)' },
 }
 
-export function DashboardPage() {
-  const [data, setData] = useState<Dashboard | null>(null)
-  const [dailyPeriod, setDailyPeriod] = useState<'week' | 'month'>('month')
-  useEffect(() => { api.get('/dashboard').then((r) => setData(r.data)) }, [])
+type DashboardState =
+  | { status: 'loading' }
+  | { status: 'ready'; data: Dashboard }
+  | { status: 'error'; error: string }
 
-  if (!data) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
+function isDashboard(value: unknown): value is Dashboard {
+  if (!value || typeof value !== 'object') return false
+  const d = value as Partial<Dashboard>
+  return !!d.stats && Array.isArray(d.sales_chart) && Array.isArray(d.recent_sales) && Array.isArray(d.best_selling)
+}
+
+export function DashboardPage() {
+  const [state, setState] = useState<DashboardState>({ status: 'loading' })
+  const [dailyPeriod, setDailyPeriod] = useState<'week' | 'month'>('month')
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setState({ status: 'loading' })
+    try {
+      const r = await api.get('/dashboard', { signal })
+      if (!isDashboard(r.data)) {
+        throw new Error('Invalid dashboard response: expected stats, sales_chart, recent_sales and best_selling')
+      }
+      setState({ status: 'ready', data: r.data })
+    } catch (err) {
+      if (axios.isCancel(err)) return
+      const message = err instanceof Error ? err.message : String(err)
+      recordDiagnostic('dashboard', 'Failed to load dashboard', message.slice(0, 800))
+      setState({ status: 'error', error: message })
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
+
+  if (state.status === 'loading') {
+    return <div className="text-sm text-muted-foreground" role="status">ခဏစောင့်ပါ...</div>
+  }
+
+  if (state.status === 'error') {
+    return (
+      <Card className="border-destructive/50">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-destructive">
+            <AlertTriangle className="size-5" />
+            Dashboard data could not be loaded
+          </CardTitle>
+          <CardDescription>Check diagnostics.log in the application data folder for details.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{state.error}</pre>
+          <Button onClick={() => void load()}>Retry</Button>
+        </CardContent>
+      </Card>
+    )
+  }
+
+  const data = state.data
   const s = data.stats
-  const dailyChart = data.sales_chart
-    .slice(dailyPeriod === 'week' ? -7 : -30)
-    .map((d) => ({ date: d.label, sales: Number(d.total) }))
+  const toDate = new Date()
+  const fromDate = new Date(toDate)
+  fromDate.setDate(toDate.getDate() - (dailyPeriod === 'week' ? 6 : 29))
+  const salesByDate = new Map(data.sales_chart.map((d) => [d.date, Number(d.total)]))
+  const dailyChart: { date: string; sales: number }[] = []
+  for (let day = new Date(fromDate); day <= toDate; day.setDate(day.getDate() + 1)) {
+    const iso = day.toISOString().slice(0, 10)
+    dailyChart.push({ date: iso, sales: salesByDate.get(iso) ?? 0 })
+  }
   const cards = [
     ['ယနေ့ ရောင်းအား', money(s.today_sales)],
     ['ယနေ့ အမြတ်', money(s.today_profit)],

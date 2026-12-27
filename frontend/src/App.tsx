@@ -1,5 +1,8 @@
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Toaster } from '@/components/ui/sonner'
+import { AppErrorBoundary } from '@/components/common/AppErrorBoundary'
+import { clearSession, hasStoredSession } from '@/lib/auth'
+import { isDesktopShell } from '@/lib/tauri'
 import { DashboardLayout } from '@/features/dashboard/components/DashboardLayout'
 import { LoginPage } from '@/features/auth/pages/LoginPage'
 import { DashboardPage } from '@/features/dashboard/pages/DashboardPage'
@@ -24,40 +27,46 @@ import { UserCreatePage } from '@/features/users/pages/UserCreatePage'
 import { UserEditPage } from '@/features/users/pages/UserEditPage'
 import { SettingsPage } from '@/features/settings/pages/SettingsPage'
 
+function WithBoundary({ section, children }: { section: string; children: React.ReactNode }) {
+  return <AppErrorBoundary section={section}>{children}</AppErrorBoundary>
+}
+
 function RequireAuth({ children }: { children: React.ReactNode }) {
-  const token = localStorage.getItem('token')
-  if (!token) return <Navigate to="/login" replace />
+  if (!hasStoredSession()) {
+    if (localStorage.getItem('token') !== null || localStorage.getItem('user') !== null) clearSession()
+    return <Navigate to="/login" replace />
+  }
   return <>{children}</>
 }
 
 export default function App() {
-  const Router = window.location.protocol === 'file:' ? HashRouter : BrowserRouter
+  const Router = isDesktopShell() ? HashRouter : BrowserRouter
   return (
     <Router>
       <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/" element={<RequireAuth><DashboardLayout /></RequireAuth>}>
-          <Route index element={<DashboardPage />} />
-          <Route path="products" element={<ProductsListPage />} />
-          <Route path="products/create" element={<ProductCreatePage />} />
-          <Route path="products/:id/edit" element={<ProductEditPage />} />
-          <Route path="categories" element={<CategoriesListPage />} />
-          <Route path="categories/create" element={<CategoryCreatePage />} />
-          <Route path="categories/:id/edit" element={<CategoryEditPage />} />
-          <Route path="pos" element={<PosPage />} />
-          <Route path="customers" element={<CustomersListPage />} />
-          <Route path="customers/create" element={<CustomerCreatePage />} />
-          <Route path="customers/:id/edit" element={<CustomerEditPage />} />
-          <Route path="customers/:id/statement" element={<CustomerStatementPage />} />
-          <Route path="sales" element={<SalesListPage />} />
-          <Route path="sales/:id" element={<SaleDetailPage />} />
-          <Route path="inventory" element={<InventoryPage />} />
-          <Route path="stock-movements" element={<StockMovementsPage />} />
-          <Route path="reports" element={<ReportsPage />} />
-          <Route path="users" element={<UsersListPage />} />
-          <Route path="users/create" element={<UserCreatePage />} />
-          <Route path="users/:id/edit" element={<UserEditPage />} />
-          <Route path="settings" element={<SettingsPage />} />
+        <Route path="/login" element={<WithBoundary section="Login"><LoginPage /></WithBoundary>} />
+        <Route path="/" element={<RequireAuth><WithBoundary section="Dashboard"><DashboardLayout /></WithBoundary></RequireAuth>}>
+          <Route index element={<WithBoundary section="Dashboard"><DashboardPage /></WithBoundary>} />
+          <Route path="products" element={<WithBoundary section="Products"><ProductsListPage /></WithBoundary>} />
+          <Route path="products/create" element={<WithBoundary section="Products"><ProductCreatePage /></WithBoundary>} />
+          <Route path="products/:id/edit" element={<WithBoundary section="Products"><ProductEditPage /></WithBoundary>} />
+          <Route path="categories" element={<WithBoundary section="Categories"><CategoriesListPage /></WithBoundary>} />
+          <Route path="categories/create" element={<WithBoundary section="Categories"><CategoryCreatePage /></WithBoundary>} />
+          <Route path="categories/:id/edit" element={<WithBoundary section="Categories"><CategoryEditPage /></WithBoundary>} />
+          <Route path="pos" element={<WithBoundary section="POS"><PosPage /></WithBoundary>} />
+          <Route path="customers" element={<WithBoundary section="Customers"><CustomersListPage /></WithBoundary>} />
+          <Route path="customers/create" element={<WithBoundary section="Customers"><CustomerCreatePage /></WithBoundary>} />
+          <Route path="customers/:id/edit" element={<WithBoundary section="Customers"><CustomerEditPage /></WithBoundary>} />
+          <Route path="customers/:id/statement" element={<WithBoundary section="Customers"><CustomerStatementPage /></WithBoundary>} />
+          <Route path="sales" element={<WithBoundary section="Sales"><SalesListPage /></WithBoundary>} />
+          <Route path="sales/:id" element={<WithBoundary section="Sales"><SaleDetailPage /></WithBoundary>} />
+          <Route path="inventory" element={<WithBoundary section="Inventory"><InventoryPage /></WithBoundary>} />
+          <Route path="stock-movements" element={<WithBoundary section="Inventory"><StockMovementsPage /></WithBoundary>} />
+          <Route path="reports" element={<WithBoundary section="Reports"><ReportsPage /></WithBoundary>} />
+          <Route path="users" element={<WithBoundary section="Users"><UsersListPage /></WithBoundary>} />
+          <Route path="users/create" element={<WithBoundary section="Users"><UserCreatePage /></WithBoundary>} />
+          <Route path="users/:id/edit" element={<WithBoundary section="Users"><UserEditPage /></WithBoundary>} />
+          <Route path="settings" element={<WithBoundary section="Settings"><SettingsPage /></WithBoundary>} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

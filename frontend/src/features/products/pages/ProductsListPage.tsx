@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Plus, Pencil, Trash2 } from 'lucide-react'
-import { api } from '@/lib/api'
+import { api, productImageUrl } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
@@ -13,11 +13,13 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SortableHead } from '@/components/common/SortableHead'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useProducts, stockBreakdown, type Product } from '../hooks/useProducts'
+import { useTableRowKeyboard } from '@/hooks/useTableRowKeyboard'
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
 export function ProductsListPage() {
   const { items, loading, search, setSearch, status, setStatus, categoryId, setCategoryId, sort, dir, toggleSort, setPage, meta, categories, load } = useProducts()
+  const onRowKeyDown = useTableRowKeyboard()
   const [target, setTarget] = useState<Product | null>(null)
 
   const onDelete = async () => {
@@ -47,13 +49,13 @@ export function ProductsListPage() {
                 <SortableHead label="လက်ကျန်" column="stock" sort={sort} dir={dir} onSort={toggleSort} />
                 <th className="py-2 text-right">လုပ်ဆောင်ချက်</th>
               </tr></thead>
-              <tbody>
+              <tbody onKeyDown={onRowKeyDown}>
                 {loading && <tr><td className="py-8 text-center text-muted-foreground" colSpan={7}>ခဏစောင့်ပါ...</td></tr>}
                 {!loading && items.map((p) => (
-                  <tr key={p.id} className="border-b last:border-0 transition-colors hover:bg-muted/50">
+                  <tr key={p.id} tabIndex={0} data-row-index data-row-href={`/products/${p.id}/edit`} className="border-b last:border-0 outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
                     <td className="py-2 pr-3 font-medium">
                       <div className="flex items-center gap-3">
-                        {p.image_url && <img src={p.image_url} alt={p.name} className="size-10 shrink-0 rounded-md border object-cover" />}
+                        {p.image_path || p.image_url ? <img src={productImageUrl(p)} alt={p.name} className="size-10 shrink-0 rounded-md border object-cover" /> : null}
                         <div>{p.name}<div className="text-xs text-muted-foreground">{p.sku || '-'}</div></div>
                       </div>
                     </td>
