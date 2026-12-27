@@ -1,11 +1,13 @@
 mod api;
+mod backup;
 mod db;
 mod diagnostics;
 mod printing;
 mod zoom;
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "android")]
 use serde::Deserialize;
@@ -99,6 +101,23 @@ fn zoom_reset() -> f64 {
     zoom::ZOOM_DEFAULT
 }
 
+fn current_platform() -> &'static str {
+    match std::env::consts::OS {
+        "android" => "android",
+        "windows" => "windows",
+        other => other,
+    }
+}
+
+fn backup_paths(state: &AppState) -> backup::BackupPaths {
+    backup::BackupPaths {
+        data_dir: state.data_dir.clone(),
+        db_path: state.db_path.clone(),
+        media_dir: state.media_dir.clone(),
+        backup_dir: state.backup_dir.clone(),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupEntry {
@@ -106,6 +125,8 @@ struct BackupEntry {
     path: String,
     size_bytes: u64,
     modified_at: String,
+    kind: String,
+    format: String,
 }
 
 #[tauri::command]
@@ -114,7 +135,16 @@ fn backup_list(state: State<AppState>) -> Result<Vec<BackupEntry>, String> {
     for item in fs::read_dir(&state.backup_dir).map_err(|e| e.to_string())? {
         let entry = item.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("sqlite") {
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ext = match path.extension().and_then(|e| e.to_str()) {
+            Some("sqlite") => "sqlite",
+            Some("zip") => "zip",
+            _ => continue,
+        };
+        if name.starts_with('.') || name.contains(".restore-tmp") {
             continue;
         }
         let meta = entry.metadata().map_err(|e| e.to_string())?;
@@ -124,14 +154,23 @@ fn backup_list(state: State<AppState>) -> Result<Vec<BackupEntry>, String> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs().to_string())
             .unwrap_or_default();
+        let kind = if name.starts_with("before-restore-") || name.starts_with("before-migration-") {
+            "safety"
+        } else if ext == "zip" {
+            "export"
+        } else {
+            "internal"
+        };
         entries.push(BackupEntry {
-            name: entry.file_name().to_string_lossy().to_string(),
+            name,
             path: path.to_string_lossy().to_string(),
             size_bytes: meta.len(),
             modified_at: modified,
+            kind: kind.to_string(),
+            format: ext.to_string(),
         });
     }
-    entries.sort_by(|a, b| b.name.cmp(&a.name));
+    entries.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then(b.name.cmp(&a.name)));
     Ok(entries)
 }
 
@@ -142,13 +181,67 @@ fn backup_database(state: State<AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn restore_database(state: State<AppState>, backup_path: String) -> Result<(), String> {
+fn backup_export_zip(
+    state: State<AppState>,
+    destination: String,
+) -> Result<backup::BackupSummary, String> {
+    let dest = PathBuf::from(&destination);
+    if dest.is_relative() {
+        return Err("export destination must be an absolute path".into());
+    }
+    if dest.exists() {
+        return Err("backup file already exists; choose a different filename".into());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let stamp = backup::current_unix_secs();
+    let internal = state.backup_dir.join(format!("export-{}.zip", stamp));
+    let summary = backup::create_zip(&backup_paths(&state), &internal, current_platform())?;
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(|e| format!("unable to create backup at destination: {}", e))?;
+    let mut src = fs::File::open(&internal).map_err(|e| e.to_string())?;
+    std::io::copy(&mut src, &mut out).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    Ok(backup::BackupSummary {
+        path: dest.to_string_lossy().to_string(),
+        size_bytes: fs::metadata(&dest).map_err(|e| e.to_string())?.len(),
+        ..summary
+    })
+}
+
+#[tauri::command]
+fn backup_import_zip(
+    state: State<AppState>,
+    source_path: String,
+) -> Result<backup::RestoreSummary, String> {
+    backup::restore_zip(
+        &backup_paths(&state),
+        Path::new(&source_path),
+        current_platform(),
+    )
+}
+
+#[tauri::command]
+fn restore_database(
+    state: State<AppState>,
+    backup_path: String,
+) -> Result<serde_json::Value, String> {
+    let path = PathBuf::from(&backup_path);
+    if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+        let summary = backup::restore_zip(&backup_paths(&state), &path, current_platform())?;
+        return Ok(serde_json::to_value(summary).map_err(|e| e.to_string())?);
+    }
     api::restore_database(
         &state.db_path,
         state.media_dir.clone(),
         &state.backup_dir,
-        PathBuf::from(backup_path).as_path(),
-    )
+        path.as_path(),
+    )?;
+    Ok(serde_json::json!({ "ok": true, "format": "sqlite" }))
 }
 
 #[tauri::command]
@@ -322,6 +415,66 @@ fn android_printer_print(
 }
 
 #[cfg(target_os = "android")]
+struct AndroidBackupPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_backup_export(
+    state: State<AppState>,
+    plugin: State<AndroidBackupPlugin>,
+) -> Result<serde_json::Value, String> {
+    let paths = backup_paths(&state);
+    let stamp = backup::current_unix_secs();
+    let zip_path = paths.backup_dir.join(format!("export-{}.zip", stamp));
+    let suggested = format!("mini-mart-pos-backup-{}.zip", stamp);
+    let summary = backup::create_zip(&paths, &zip_path, "android")?;
+    let result = plugin.0.run_mobile_plugin::<serde_json::Value>(
+        "exportBackup",
+        serde_json::json!({
+            "sourcePath": zip_path.to_string_lossy(),
+            "suggestedName": suggested
+        }),
+    );
+    match result {
+        Ok(value) => Ok(serde_json::json!({
+            "ok": true,
+            "uri": value.get("uri").cloned().unwrap_or(serde_json::Value::Null),
+            "bytes": value.get("bytes").cloned().unwrap_or(serde_json::json!(summary.size_bytes))
+        })),
+        Err(e) => {
+            let _ = fs::remove_file(&zip_path);
+            Err(e.to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_backup_import(
+    state: State<AppState>,
+    plugin: State<AndroidBackupPlugin>,
+) -> Result<backup::RestoreSummary, String> {
+    let paths = backup_paths(&state);
+    let stamp = backup::current_unix_secs();
+    let temp = paths.backup_dir.join(format!(
+        ".android-import-{}-{}.zip",
+        stamp,
+        std::process::id()
+    ));
+    let picked = plugin.0.run_mobile_plugin::<serde_json::Value>(
+        "importBackup",
+        serde_json::json!({ "targetPath": temp.to_string_lossy() }),
+    );
+    if let Err(e) = picked {
+        let _ = fs::remove_file(&temp);
+        return Err(e.to_string());
+    }
+    let result = backup::restore_zip(&paths, &temp, "android");
+    let _ = fs::remove_file(&temp);
+    result
+}
+
+#[cfg(target_os = "android")]
 struct AndroidScannerPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "android")]
@@ -342,6 +495,20 @@ fn android_decode_barcode(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("backup-documents")
+                .setup(|app, api| {
+                    #[cfg(target_os = "android")]
+                    {
+                        let handle =
+                            api.register_android_plugin("com.minimart.pos", "BackupPlugin")?;
+                        app.manage(AndroidBackupPlugin(handle));
+                    }
+                    Ok(())
+                })
+                .build(),
+        )
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("printer-bluetooth")
                 .setup(|app, api| {
@@ -420,6 +587,8 @@ pub fn run() {
             desktop_bootstrap,
             backup_list,
             backup_database,
+            backup_export_zip,
+            backup_import_zip,
             restore_database,
             log_diagnostic,
             zoom_get,
@@ -449,7 +618,11 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android_printer_print,
             #[cfg(target_os = "android")]
-            android_decode_barcode
+            android_decode_barcode,
+            #[cfg(target_os = "android")]
+            android_backup_export,
+            #[cfg(target_os = "android")]
+            android_backup_import
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

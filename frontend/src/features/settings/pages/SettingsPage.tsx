@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Database, Monitor, Moon, Printer, RefreshCw, Sun, Usb, Wifi, Bluetooth } from 'lucide-react'
+import { Archive, Database, Download, HardDrive, Monitor, Moon, Printer, RefreshCw, ShieldAlert, Sun, Upload, Usb, Wifi, Bluetooth } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -37,6 +37,17 @@ const themes: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'system', label: 'စနစ်အလိုက်', icon: Monitor },
 ]
 
+function formatBackupSize(bytes: number): string {
+  if (!bytes) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function formatBackupDate(seconds: string): string {
+  return seconds ? new Date(Number(seconds) * 1000).toLocaleString() : '—'
+}
+
 const connectionOptions: { value: PrinterConnectionType; label: string; icon: typeof Usb }[] = [
   { value: 'usb', label: 'USB / Serial', icon: Usb },
   { value: 'bluetooth', label: 'Bluetooth', icon: Bluetooth },
@@ -71,6 +82,7 @@ export function SettingsPage() {
   const [printerStatus, setPrinterStatus] = useState<string>('')
   const [backups, setBackups] = useState<BackupEntry[]>([])
   const [backupBusy, setBackupBusy] = useState(false)
+  const [backupStatus, setBackupStatus] = useState('')
 
   useEffect(() => {
     api.get('/settings').then((r) => {
@@ -494,32 +506,71 @@ export function SettingsPage() {
 
       {tab === 'backup' && (
       <Card className="max-w-4xl">
-        <CardHeader><CardTitle>Database Backup / Restore</CardTitle><CardDescription>Local offline SQLite database backup and restore</CardDescription></CardHeader>
+        <CardHeader><CardTitle>Backup &amp; Restore</CardTitle><CardDescription>Cross-platform backup for Android and Windows: database, product images, business settings and sales history in one ZIP archive</CardDescription></CardHeader>
         <CardContent className="space-y-4">
-          <p className="text-sm text-muted-foreground">Backups are stored inside the app's private data directory and never leave the device.</p>
+          <div className="grid gap-2 rounded-md border bg-muted/30 p-3 text-sm sm:grid-cols-2">
+            <div><span className="text-muted-foreground">Last Backup Date: </span><span className="font-medium">{backups.length ? formatBackupDate(backups[0].modifiedAt) : '—'}</span></div>
+            <div><span className="text-muted-foreground">Backup File Size: </span><span className="font-medium">{backups.length ? formatBackupSize(backups[0].sizeBytes) : '—'}</span></div>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
-              setBackupBusy(true)
+              setBackupBusy(true); setBackupStatus('Creating internal SQLite backup…')
               try {
                 await backupService.create()
                 setBackups(await backupService.list())
-                toast.success('Backup created')
-              } catch (err: any) { toast.error(err?.message || 'Backup failed') } finally { setBackupBusy(false) }
-            }}><Database className="mr-2 size-4" />Create Backup</Button>
+                toast.success('Internal backup created')
+              } catch (err: any) { toast.error(err?.message || 'Backup failed') } finally { setBackupBusy(false); setBackupStatus('') }
+            }}><Database className="mr-2 size-4" />Create Internal Backup</Button>
             <Button type="button" variant="outline" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
-              setBackupBusy(true)
-              try { setBackups(await backupService.list()) } catch (err: any) { toast.error(err?.message || 'Cannot load backups') } finally { setBackupBusy(false) }
+              setBackupBusy(true); setBackupStatus(backupService.isAndroid() ? 'Choose a destination in Downloads, Documents or a cloud provider…' : 'Preparing ZIP archive and opening Save dialog…')
+              try {
+                const outcome = await backupService.exportBackup()
+                if (outcome.cancelled) { toast.info('Export cancelled'); return }
+                setBackups(await backupService.list())
+                toast.success(`Backup exported (${formatBackupSize(outcome.bytes)})`)
+              } catch (err: any) { toast.error(err?.message || 'Export failed') } finally { setBackupBusy(false); setBackupStatus('') }
+            }}><Download className="mr-2 size-4" />Export Backup</Button>
+            <Button type="button" variant="outline" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
+              setBackupBusy(true); setBackupStatus(backupService.isAndroid() ? 'Choose a backup file from Downloads, Documents or a cloud provider…' : 'Opening file picker and validating backup…')
+              try {
+                const outcome = await backupService.importBackup()
+                if (outcome.cancelled) { toast.info('Import cancelled'); return }
+                setBackups(await backupService.list())
+                toast.success('Backup restored. Reloading…')
+                setTimeout(() => window.location.reload(), 700)
+              } catch (err: any) { toast.error(err?.message || 'Import failed') } finally { setBackupBusy(false); setBackupStatus('') }
+            }}><Upload className="mr-2 size-4" />Import Backup</Button>
+            <Button type="button" variant="outline" disabled={backupBusy || !backupService.isNative()} onClick={async () => {
+              setBackupBusy(true); setBackupStatus('Refreshing backup history…')
+              try { setBackups(await backupService.list()) } catch (err: any) { toast.error(err?.message || 'Cannot load backups') } finally { setBackupBusy(false); setBackupStatus('') }
             }}><RefreshCw className="mr-2 size-4" />Refresh</Button>
           </div>
+          {backupStatus && <p className="text-xs text-muted-foreground">{backupStatus}</p>}
+          <p className="text-xs text-muted-foreground">
+            <HardDrive className="mr-1 inline size-3.5" />Internal backups are SQLite snapshots stored privately on this device. Exported backups are portable ZIP files (database, product images, settings and history) you can move between Android and Windows. Existing exported files are never silently overwritten.
+          </p>
+          <p className="flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300">
+            <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />Restoring replaces current business data. A full safety backup is created automatically first; corrupted or incompatible ZIP files are rejected before any data is changed, and hardware-specific printer settings are preserved when restoring across devices.
+          </p>
           {!backupService.isNative() && <p className="text-xs text-amber-700 dark:text-amber-300">Backup/restore requires the installed Tauri desktop or Android app.</p>}
           <div className="space-y-2">
+            <p className="text-sm font-medium">Backup History</p>
             {backups.length === 0 ? <p className="text-sm text-muted-foreground">No backups yet.</p> : backups.map((b) => (
               <div key={b.path} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm">
-                <div><p className="font-medium">{b.name}</p><p className="text-xs text-muted-foreground">{Math.round(b.sizeBytes / 1024)} KB · {b.modifiedAt ? new Date(Number(b.modifiedAt) * 1000).toLocaleString() : ''}</p></div>
+                <div>
+                  <p className="font-medium">{b.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    <span className="mr-2 inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-[10px] font-medium">
+                      {b.kind === 'safety' ? 'Safety backup' : b.kind === 'export' ? 'Exported ZIP' : 'Internal SQLite'}
+                      {b.format === 'zip' ? <Archive className="size-3" /> : <Database className="size-3" />}
+                    </span>
+                    {formatBackupSize(b.sizeBytes)} · {formatBackupDate(b.modifiedAt)}
+                  </p>
+                </div>
                 <Button type="button" variant="outline" disabled={backupBusy} onClick={async () => {
-                  if (!window.confirm(`Restore ${b.name}? Current data will be backed up first, then replaced.`)) return
-                  setBackupBusy(true)
-                  try { await backupService.restore(b.path); toast.success('Database restored. Reloading...'); setTimeout(() => window.location.reload(), 700) } catch (err: any) { toast.error(err?.message || 'Restore failed') } finally { setBackupBusy(false) }
+                  if (!window.confirm(`Restore "${b.name}"?\n\nThis replaces all current business data (products, stock, sales, customers, settings and images). An automatic safety backup will be created first. Continue?`)) return
+                  setBackupBusy(true); setBackupStatus(`Validating and restoring ${b.name}…`)
+                  try { await backupService.restore(b.path); toast.success('Backup restored. Reloading…'); setTimeout(() => window.location.reload(), 700) } catch (err: any) { toast.error(err?.message || 'Restore failed') } finally { setBackupBusy(false); setBackupStatus('') }
                 }}>Restore</Button>
               </div>
             ))}

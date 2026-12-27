@@ -76,13 +76,47 @@ pub fn run_migrations(conn: &mut Connection) -> Result<usize, String> {
     Ok(count)
 }
 
-pub fn backup_db(db_path: &Path, backup_dir: &Path, label: &str) -> Result<PathBuf, String> {
-    fs::create_dir_all(backup_dir).map_err(|e| e.to_string())?;
-    let dest = backup_dir.join(format!("{}-{}.sqlite", label, now_secs()));
+pub fn current_schema_version() -> u32 {
+    schema::MIGRATIONS.len() as u32
+}
+
+pub fn schema_version(conn: &Connection) -> Result<u32, String> {
+    let count: u32 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+pub fn integrity_check(db_path: &Path) -> Result<(), String> {
+    let check = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let integrity: String = check
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if integrity != "ok" {
+        return Err(format!("database integrity check failed: {}", integrity));
+    }
+    Ok(())
+}
+
+pub fn export_snapshot(db_path: &Path, dest: &Path) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let _ = fs::remove_file(dest);
     let src = Connection::open(db_path).map_err(|e| e.to_string())?;
     let escaped = dest.to_string_lossy().replace('\'', "''");
     src.execute_batch(&format!("VACUUM INTO '{}';", escaped))
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn backup_db(db_path: &Path, backup_dir: &Path, label: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(backup_dir).map_err(|e| e.to_string())?;
+    let dest = backup_dir.join(format!("{}-{}.sqlite", label, now_secs()));
+    export_snapshot(db_path, &dest)?;
     Ok(dest)
 }
 

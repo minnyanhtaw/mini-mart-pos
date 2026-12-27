@@ -23,3 +23,5 @@ sha2 = "0.10"
 rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serialport = "4"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+tauri-plugin-dialog = "2"

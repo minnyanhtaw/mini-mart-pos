@@ -4,6 +4,7 @@
   "description": "Default capability for Mini Mart POS",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:default"
   ]
 }

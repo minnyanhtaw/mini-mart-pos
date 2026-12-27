@@ -168,6 +168,10 @@ pub fn mark_connected(data_dir: &Path) {
     let _ = save_config(data_dir, config);
 }
 
+pub fn utc_now_rfc3339() -> String {
+    chrono_like_now()
+}
+
 fn chrono_like_now() -> String {
     // RFC3339-like UTC without chrono dependency
     use std::time::{SystemTime, UNIX_EPOCH};
