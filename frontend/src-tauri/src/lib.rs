@@ -300,14 +300,6 @@ fn printer_print_job(
 struct AndroidPrinterPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "android")]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AndroidPrintArgs {
-    address: String,
-    payload_base64: String,
-}
-
-#[cfg(target_os = "android")]
 fn run_printer_plugin(
     state: &State<AndroidPrinterPlugin>,
     command: &str,
@@ -371,54 +363,44 @@ fn android_printer_disconnect(
 }
 
 #[cfg(target_os = "android")]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AndroidEncodeEscPosArgs {
+#[tauri::command]
+fn android_encode_escpos_png(
     png_base64: String,
     paper_width_mm: u8,
     feed_lines: Option<u8>,
     cut: Option<bool>,
-}
-
-#[cfg(target_os = "android")]
-#[tauri::command]
-fn android_encode_escpos_png(args: AndroidEncodeEscPosArgs) -> Result<String, String> {
+) -> Result<String, String> {
     let bytes = printing::escpos::build_android_raster_payload(
-        &args.png_base64,
-        args.paper_width_mm,
-        args.feed_lines,
-        args.cut.unwrap_or(false),
+        &png_base64,
+        paper_width_mm,
+        feed_lines,
+        cut.unwrap_or(false),
     )?;
     eprintln!(
         "[MiniMartPrinter] encode_raster stage=ok paper_width_mm={} bytes={}",
-        args.paper_width_mm,
+        paper_width_mm,
         bytes.len()
     );
     Ok(printing::encode_base64(&bytes))
 }
 
 #[cfg(target_os = "android")]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AndroidAsciiTestArgs {
+#[tauri::command]
+fn android_encode_ascii_test_receipt(
     printer_name: String,
     status: String,
     date_time: String,
     paper_width_mm: u8,
-}
-
-#[cfg(target_os = "android")]
-#[tauri::command]
-fn android_encode_ascii_test_receipt(args: AndroidAsciiTestArgs) -> Result<String, String> {
+) -> Result<String, String> {
     let bytes = printing::escpos::ascii_test_receipt_bytes(
-        &args.printer_name,
-        &args.status,
-        &args.date_time,
-        args.paper_width_mm,
+        &printer_name,
+        &status,
+        &date_time,
+        paper_width_mm,
     );
     eprintln!(
         "[MiniMartPrinter] encode_ascii_test stage=ok paper_width_mm={} bytes={}",
-        args.paper_width_mm,
+        paper_width_mm,
         bytes.len()
     );
     Ok(printing::encode_base64(&bytes))
@@ -428,14 +410,15 @@ fn android_encode_ascii_test_receipt(args: AndroidAsciiTestArgs) -> Result<Strin
 #[tauri::command]
 fn android_printer_print(
     state: State<AndroidPrinterPlugin>,
-    args: AndroidPrintArgs,
+    address: String,
+    payload_base64: String,
 ) -> Result<serde_json::Value, String> {
     run_printer_plugin(
         &state,
         "printEscPos",
         serde_json::json!({
-            "address": args.address,
-            "payloadBase64": args.payload_base64
+            "address": address,
+            "payloadBase64": payload_base64
         }),
     )
 }
