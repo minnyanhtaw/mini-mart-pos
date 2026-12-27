@@ -114,7 +114,7 @@ export function SalesListPage() {
       try {
         const doc = iframe.contentDocument || iframe.contentWindow?.document
         if (doc) {
-          doc.write('<html><head><title>Print Vouchers</title><style>@media print{body{margin:0}}body{font-family:sans-serif}img{display:block;width:100%;max-width:600px;margin:0 auto;page-break-after:always}img:last-child{page-break-after:auto}</style></head><body>')
+          doc.write('<html><head><title>Print Vouchers</title><style>@media print{body{margin:0}}body{font-family:sans-serif}img{display:block;width:100%;max-width:600px;margin:0 auto;margin-bottom:6px;page-break-after:auto}</style></head><body>')
           for (const img of webImages) doc.write(`<img src="data:image/png;base64,${img}" />`)
           doc.write('</body></html>')
           doc.close()

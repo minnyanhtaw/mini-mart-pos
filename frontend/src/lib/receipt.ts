@@ -318,10 +318,10 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
   const width = 384
   const margin = 12
   const contentWidth = width - margin * 2
-  const lineHeight = 26
+  const lineHeight = 24
   const fontFamily = '"Pyidaungsu", "Noto Sans Myanmar", "Myanmar Text", system-ui, sans-serif'
-  const regular = `400 20px ${fontFamily}`
-  const bold = `700 22px ${fontFamily}`
+  const regular = `400 18px ${fontFamily}`
+  const bold = `700 20px ${fontFamily}`
 
   const measureCanvas = document.createElement('canvas')
   measureCanvas.width = width
@@ -349,7 +349,7 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
   const hr = () => rows.push({ kind: 'hr', lh: 16 })
   const gap = (px = 6) => rows.push({ kind: 'gap', lh: px })
 
-  pushWrapped(voucher.invoiceNo, bold, 'center', 28)
+  pushWrapped(voucher.invoiceNo, bold, 'center', 24)
   pushPair('အချိန်', new Date(voucher.createdAt).toLocaleString(), regular, lineHeight)
   if (voucher.cashierName) pushPair('ရောင်းသူ', voucher.cashierName, regular, lineHeight)
   if (voucher.customerName) pushPair('ဝယ်သူ', voucher.customerName, regular, lineHeight)
@@ -372,7 +372,7 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
     pushPair('ပြန်အမ်းငွေ', batchMoney(voucher.changeAmount ?? 0), regular, lineHeight)
   }
   pushPair('စုစုပေါင်း', batchMoney(voucher.grandTotal ?? 0), bold, 30)
-  gap(10)
+  gap(4)
 
   const totalHeight = rows.reduce((sum, r) => sum + r.lh, 0) + margin * 2
   const canvas = document.createElement('canvas')
