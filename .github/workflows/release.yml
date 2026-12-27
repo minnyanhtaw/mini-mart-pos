@@ -1,0 +1,289 @@
+name: Release Windows + Android
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v1.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CI: 'true'
+
+jobs:
+  build-windows:
+    name: Build Windows Installers
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      exe: ${{ steps.collect.outputs.exe }}
+      msi: ${{ steps.collect.outputs.msi }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Typecheck and lint
+        working-directory: frontend
+        run: npx tsc -b --noEmit && npm run lint
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Build Windows installers (NSIS + MSI)
+        working-directory: frontend
+        run: npm run build:tauri -- --bundles nsis,msi
+
+      - name: Collect Windows artifacts
+        id: collect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundleDir = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/release/bundle'
+          $exe = Get-ChildItem -Path $bundleDir -Filter '*-setup.exe' -Recurse | Select-Object -First 1
+          $msi = Get-ChildItem -Path $bundleDir -Filter '*.msi' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'Windows NSIS installer not found' }
+          if (-not $msi) { throw 'Windows MSI installer not found' }
+          $exeDest = Join-Path $env:RUNNER_TEMP 'Mini-Mart-POS-Windows-x64-Setup.exe'
+          $msiDest = Join-Path $env:RUNNER_TEMP 'Mini-Mart-POS-Windows-x64.msi'
+          Copy-Item $exe.FullName $exeDest -Force
+          Copy-Item $msi.FullName $msiDest -Force
+          echo "exe=$exeDest" >> $env:GITHUB_OUTPUT
+          echo "msi=$msiDest" >> $env:GITHUB_OUTPUT
+          Write-Host "Windows EXE: $exeDest"
+          Write-Host "Windows MSI: $msiDest"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: |
+            ${{ steps.collect.outputs.exe }}
+            ${{ steps.collect.outputs.msi }}
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      apk: ${{ steps.collect.outputs.apk }}
+    env:
+      RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK/NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: >-
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;28.2.13676358
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Export NDK paths
+        shell: bash
+        run: |
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri -> target
+
+      - name: Install Linux dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Install Tauri CLI
+        working-directory: frontend
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Prepare signing keystore
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [[ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]]; then
+            echo "ANDROID_SIGNING=missing" >> $GITHUB_ENV
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not configured. Building unsigned APK."
+            exit 0
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_PATH"
+          cat > frontend/src-tauri/gen/android/keystore.properties <<PROPS
+          storeFile=$KEYSTORE_PATH
+          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
+          PROPS
+          echo "ANDROID_SIGNING=configured" >> $GITHUB_ENV
+
+      - name: Build Android release APK
+        working-directory: frontend
+        run: npx tauri android build --apk --target aarch64 --ci
+
+      - name: Collect Android APK
+        id: collect
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p android-artifacts
+          find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' -print -exec cp {} android-artifacts/ \;
+          ls -la android-artifacts/
+          APK=$(ls android-artifacts/*.apk | head -1)
+          if [[ -z "$APK" ]]; then echo 'ERROR: No release APK found' && exit 1; fi
+          cp "$APK" "$RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk"
+          echo "apk=$RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk" >> $GITHUB_OUTPUT
+          echo "Android APK: $RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: ${{ steps.collect.outputs.apk }}
+
+  release:
+    name: Create GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: release-artifacts/windows
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-artifacts/android
+
+      - name: Validate all required artifacts exist
+        shell: bash
+        run: |
+          set -euxo pipefail
+          EXE=$(find release-artifacts/windows -name 'Mini-Mart-POS-Windows-x64-Setup.exe' | head -1)
+          MSI=$(find release-artifacts/windows -name 'Mini-Mart-POS-Windows-x64.msi' | head -1)
+          APK=$(find release-artifacts/android -name 'Mini-Mart-POS-Android-Universal.apk' | head -1)
+          if [[ -z "$EXE" ]]; then echo 'ERROR: Windows EXE installer not found' && exit 1; fi
+          if [[ -z "$MSI" ]]; then echo 'ERROR: Windows MSI installer not found' && exit 1; fi
+          if [[ -z "$APK" ]]; then echo 'ERROR: Android APK not found' && exit 1; fi
+          echo 'All required production artifacts found.'
+          echo "EXE: $EXE"
+          echo "MSI: $MSI"
+          echo "APK: $APK"
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          cd release-artifacts
+          sha256sum windows/Mini-Mart-POS-Windows-x64-Setup.exe \
+                    windows/Mini-Mart-POS-Windows-x64.msi \
+                    android/Mini-Mart-POS-Android-Universal.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Copy SHA256SUMS.txt to release root
+        shell: bash
+        run: |
+          cp release-artifacts/SHA256SUMS.txt SHA256SUMS.txt
+
+      - name: Determine release tag
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ -z "$TAG" || "$TAG" == "refs/"* ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          if [[ -z "$TAG" ]]; then
+            TAG="v1.0.0"
+          fi
+          echo "TAG=$TAG" >> $GITHUB_ENV
+          echo "Release tag: $TAG"
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          TAG="${TAG}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Updating assets (preserving existing release notes)."
+            gh release upload "$TAG" \
+              release-artifacts/windows/Mini-Mart-POS-Windows-x64-Setup.exe \
+              release-artifacts/windows/Mini-Mart-POS-Windows-x64.msi \
+              release-artifacts/android/Mini-Mart-POS-Android-Universal.apk \
+              SHA256SUMS.txt \
+              --clobber
+          else
+            echo "Creating new release $TAG."
+            gh release create "$TAG" \
+              --title "Mini Mart POS $TAG" \
+              --notes "Mini Mart POS $TAG official release.
+
+## Assets
+- Mini-Mart-POS-Windows-x64-Setup.exe - Windows NSIS installer
+- Mini-Mart-POS-Windows-x64.msi - Windows MSI installer
+- Mini-Mart-POS-Android-Universal.apk - Android release APK
+- SHA256SUMS.txt - SHA256 checksums
+
+Built from tag $TAG." \
+              --latest \
+              release-artifacts/windows/Mini-Mart-POS-Windows-x64-Setup.exe \
+              release-artifacts/windows/Mini-Mart-POS-Windows-x64.msi \
+              release-artifacts/android/Mini-Mart-POS-Android-Universal.apk \
+              SHA256SUMS.txt
+          fi
