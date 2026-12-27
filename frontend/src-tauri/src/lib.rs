@@ -383,10 +383,10 @@ struct AndroidEncodeEscPosArgs {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn android_encode_escpos_png(args: AndroidEncodeEscPosArgs) -> Result<String, String> {
-    let mut bytes = printing::bytes_from_base64(&printing::escpos_from_png_base64(
-        &args.png_base64,
-        args.paper_width_mm,
-    )?)?;
+    let mut bytes = vec![0x1B, 0x40];
+    bytes.extend(printing::bytes_from_base64(
+        &printing::escpos_from_png_base64(&args.png_base64, args.paper_width_mm)?,
+    )?);
     if let Some(feed) = args.feed_lines {
         if feed > 0 {
             bytes.extend_from_slice(&[0x1B, 0x64, feed.min(10)]);

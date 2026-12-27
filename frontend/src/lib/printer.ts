@@ -168,8 +168,8 @@ export async function androidPrinterStatus(): Promise<AndroidConnectionStatus> {
 
 async function androidBluetoothPrint(address: string, payloadBase64: string): Promise<PrintResult> {
   try {
-    const res = await tauriInvoke<{ ok: boolean; transport: string }>('android_printer_print', { address, payloadBase64 })
-    return { ok: true, message: `Printed via ${res.transport}`, transport: res.transport }
+    const res = await tauriInvoke<{ ok: boolean; transport: string; strategy?: string }>('android_printer_print', { address, payloadBase64 })
+    return { ok: true, message: `Printed via ${res.transport}${res.strategy ? ` (${res.strategy})` : ''}`, transport: res.transport }
   } catch (err: any) {
     return { ok: false, message: err?.message || 'Android Bluetooth print failed', transport: 'android-bluetooth-spp' }
   }

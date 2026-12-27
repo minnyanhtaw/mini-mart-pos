@@ -53,6 +53,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
     private val connectExecutor = Executors.newCachedThreadPool()
     private var socket: BluetoothSocket? = null
     private var connectedAddress: String? = null
+    private var connectionStrategy: String? = null
     private var pendingPermissionInvoke: Invoke? = null
     private var pendingPermissionAction: (() -> Unit)? = null
 
@@ -203,6 +204,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                     result.put("connected", true)
                     result.put("address", address)
                     result.put("transport", "android-bluetooth-spp:$address")
+                    result.put("strategy", connectionStrategy ?: "SPP")
                     invoke.resolve(result)
                 } catch (e: Exception) {
                     closeSocket()
@@ -242,31 +244,32 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                 return@withPermission
             }
             io.execute {
-                try {
-                    val active = socket
-                    if (active == null || !active.isConnected || connectedAddress != address) {
-                        closeSocket()
-                        openSocket(address)
-                    }
-                    val out = socket?.outputStream ?: throw IOException("Bluetooth SPP output stream is unavailable")
-                    var offset = 0
-                    while (offset < payload.size) {
-                        val chunk = minOf(1024, payload.size - offset)
-                        out.write(payload, offset, chunk)
+                var lastError: Exception? = null
+                for (attempt in 1..2) {
+                    try {
+                        val active = socket
+                        if (active == null || !active.isConnected || connectedAddress != address) {
+                            closeSocket()
+                            openSocket(address)
+                        }
+                        val out = socket?.outputStream ?: throw IOException("Bluetooth SPP output stream is unavailable")
+                        out.write(payload)
                         out.flush()
-                        offset += chunk
-                        if (offset < payload.size) Thread.sleep(5)
+                        Thread.sleep(120)
+                        val result = JSObject()
+                        result.put("ok", true)
+                        result.put("transport", "android-bluetooth-spp:$address")
+                        result.put("strategy", connectionStrategy ?: "SPP")
+                        result.put("bytes", payload.size)
+                        invoke.resolve(result)
+                        return@execute
+                    } catch (e: Exception) {
+                        lastError = e
+                        closeSocket()
                     }
-                    Thread.sleep(150)
-                    val result = JSObject()
-                    result.put("ok", true)
-                    result.put("transport", "android-bluetooth-spp:$address")
-                    result.put("bytes", payload.size)
-                    invoke.resolve(result)
-                } catch (e: Exception) {
-                    closeSocket()
-                    invoke.reject("Bluetooth ESC/POS print failed for $address: ${e.message ?: "unknown error"}")
                 }
+                val cause = lastError?.cause ?: lastError
+                invoke.reject("Bluetooth ESC/POS print failed for $address after 2 attempts: ${cause?.message ?: "unknown error"}")
             }
         })
     }
@@ -276,6 +279,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
         try { socket?.close() } catch (_: Exception) { }
         socket = null
         connectedAddress = null
+        connectionStrategy = null
     }
 
     @Synchronized
@@ -327,6 +331,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
                 out.flush()
                 socket = candidate
                 connectedAddress = address
+                connectionStrategy = label
                 return
             } catch (e: TimeoutException) {
                 future?.cancel(true)
