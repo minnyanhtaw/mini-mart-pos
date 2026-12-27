@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Camera, Flashlight, FlashlightOff, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { isAndroid, tauriInvoke } from '@/lib/tauri'
 
 type Props = {
   open: boolean
@@ -46,25 +47,41 @@ export function BarcodeScannerDialog({ open, onOpenChange, onDetected }: Props) 
         const caps = (track.getCapabilities?.() || {}) as { torch?: boolean }
         setTorchSupported(!!caps.torch)
         const BD = (window as unknown as { BarcodeDetector?: new (opts?: { formats?: string[] }) => DetectorLike }).BarcodeDetector
-        if (!BD) { setError('BarcodeDetector not supported in this WebView. Use a Bluetooth/USB scanner or manual entry.'); return }
-        const detector = new BD({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'qr_code', 'upc_a', 'upc_e', 'itf', 'codabar'] })
+        const detector = BD ? new BD({ formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'qr_code', 'upc_a', 'upc_e', 'itf', 'codabar'] }) : null
+        if (!detector && !isAndroid()) { setError('BarcodeDetector not supported in this WebView. Use a Bluetooth/USB scanner or manual entry.'); return }
+        const canvas = document.createElement('canvas')
+        const handleValue = (value: string) => {
+          const now = Date.now()
+          const last = lastRef.current
+          if (!last || last.code !== value || now - last.at > 1500) {
+            lastRef.current = { code: value, at: now }
+            try { navigator.vibrate?.(60) } catch { /* ignore */ }
+            onDetected(value)
+            onOpenChange(false)
+          }
+        }
         const scan = async () => {
           if (cancelled || !videoRef.current) return
           try {
             if (videoRef.current.readyState >= 2) {
-              const codes = await detector.detect(videoRef.current)
-              const value = codes.find((c) => c.rawValue)?.rawValue?.trim()
-              if (value) {
-                const now = Date.now()
-                const last = lastRef.current
-                if (!last || last.code !== value || now - last.at > 1500) {
-                  lastRef.current = { code: value, at: now }
-                  try { navigator.vibrate?.(60) } catch { /* ignore */ }
-                  onDetected(value)
-                  onOpenChange(false)
-                  return
+              let value = ''
+              if (detector) {
+                const codes = await detector.detect(videoRef.current)
+                value = codes.find((c) => c.rawValue)?.rawValue?.trim() || ''
+              } else {
+                canvas.width = videoRef.current.videoWidth || 640
+                canvas.height = videoRef.current.videoHeight || 480
+                const ctx = canvas.getContext('2d')
+                if (ctx) {
+                  ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height)
+                  const frame = canvas.toDataURL('image/jpeg', 0.8)
+                  try {
+                    const res = await tauriInvoke<{ code?: string }>('android_decode_barcode', { imageBase64: frame })
+                    value = (res.code || '').trim()
+                  } catch { /* no barcode in frame */ }
                 }
               }
+              if (value) handleValue(value)
             }
           } catch { /* frame */ }
           rafRef.current = requestAnimationFrame(() => { void scan() })

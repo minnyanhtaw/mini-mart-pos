@@ -243,6 +243,24 @@ fn android_printer_print(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "android")]
+struct AndroidScannerPlugin(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn android_decode_barcode(
+    state: State<AndroidScannerPlugin>,
+    image_base64: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .0
+        .run_mobile_plugin::<serde_json::Value>(
+            "decodeBarcode",
+            serde_json::json!({ "imageBase64": image_base64 }),
+        )
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -254,6 +272,19 @@ pub fn run() {
                         let handle =
                             api.register_android_plugin("com.minimart.pos", "PrinterPlugin")?;
                         app.manage(AndroidPrinterPlugin(handle));
+                    }
+                    Ok(())
+                })
+                .build(),
+        )
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("barcode-scanner")
+                .setup(|app, api| {
+                    #[cfg(target_os = "android")]
+                    {
+                        let handle =
+                            api.register_android_plugin("com.minimart.pos", "ScannerPlugin")?;
+                        app.manage(AndroidScannerPlugin(handle));
                     }
                     Ok(())
                 })
@@ -326,7 +357,9 @@ pub fn run() {
             #[cfg(target_os = "android")]
             android_printer_list_devices,
             #[cfg(target_os = "android")]
-            android_printer_print
+            android_printer_print,
+            #[cfg(target_os = "android")]
+            android_decode_barcode
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
