@@ -12,8 +12,11 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.IOException
@@ -36,25 +39,21 @@ internal class PrintEscPosArgs {
     lateinit var payloadBase64: String
 }
 
-@TauriPlugin
+@TauriPlugin(
+    permissions = [
+        Permission(
+            strings = [Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN],
+            alias = "bluetoothConnect"
+        )
+    ]
+)
 class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
     private val io = Executors.newSingleThreadExecutor()
     private val connectExecutor = Executors.newCachedThreadPool()
     private var socket: BluetoothSocket? = null
     private var connectedAddress: String? = null
-
-    companion object {
-        private const val REQUEST_BLUETOOTH_CONNECT = 4201
-        private var permissionCallback: ((Boolean) -> Unit)? = null
-
-        fun onPermissionResult(requestCode: Int, grantResults: IntArray): Boolean {
-            if (requestCode != REQUEST_BLUETOOTH_CONNECT) return false
-            val callback = permissionCallback ?: return true
-            permissionCallback = null
-            callback(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-            return true
-        }
-    }
+    private var pendingPermissionInvoke: Invoke? = null
+    private var pendingPermissionAction: (() -> Unit)? = null
 
     private fun hasConnectPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -70,12 +69,24 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("BLUETOOTH_PERMISSION_DENIED: Android Bluetooth permission is not granted")
             return
         }
-        permissionCallback?.invoke(false)
-        permissionCallback = { granted ->
-            if (granted) onGranted()
-            else invoke.reject("BLUETOOTH_PERMISSION_DENIED: grant Nearby Devices / Bluetooth Connect permission in Android Settings, then tap Refresh")
+        pendingPermissionInvoke?.reject("BLUETOOTH_PERMISSION_DENIED: cancelled by a newer permission request")
+        pendingPermissionInvoke = invoke
+        pendingPermissionAction = onGranted
+        requestPermissionForAlias("bluetoothConnect", invoke, "bluetoothPermissionCallback")
+    }
+
+    @PermissionCallback
+    fun bluetoothPermissionCallback(invoke: Invoke) {
+        val pending = pendingPermissionInvoke
+        val action = pendingPermissionAction
+        pendingPermissionInvoke = null
+        pendingPermissionAction = null
+        if (pending == null || action == null) return
+        if (hasConnectPermission()) {
+            action()
+        } else {
+            pending.reject("BLUETOOTH_PERMISSION_DENIED: grant Nearby Devices / Bluetooth Connect permission in Android Settings, then tap Refresh")
         }
-        activity.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQUEST_BLUETOOTH_CONNECT)
     }
 
     @Command
@@ -115,7 +126,7 @@ class PrinterPlugin(private val activity: Activity) : Plugin(activity) {
             io.execute {
                 try {
                     val result = JSObject()
-                    val devices = mutableListOf<JSObject>()
+                    val devices = JSArray()
                     val adapter = BluetoothAdapter.getDefaultAdapter()
                     if (adapter == null) {
                         result.put("supported", false)

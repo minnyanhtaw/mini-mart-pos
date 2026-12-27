@@ -197,15 +197,24 @@ export async function discoverPrinters(): Promise<DiscoveredPrinter[]> {
     if (!perm.granted) {
       throw new Error('Bluetooth Nearby Devices permission denied. Allow Bluetooth Connect for Mini Mart POS in Android Settings > Apps > Permissions, then tap Refresh.')
     }
-    const res = await tauriInvoke<AndroidDiscoveryResult>('android_printer_list_devices')
-    if (!res.supported) throw new Error('Bluetooth hardware is not available on this Android device.')
-    if (!res.enabled) throw new Error('Bluetooth is turned off. Enable Bluetooth in Android Settings, then tap Refresh.')
-    return (res.devices || []).map((d) => ({
+    const res = await tauriInvoke<AndroidDiscoveryResult | string>('android_printer_list_devices')
+    const data: AndroidDiscoveryResult = typeof res === 'string' ? JSON.parse(res) : res
+    if (!data.supported) throw new Error('Bluetooth hardware is not available on this Android device.')
+    if (!data.enabled) throw new Error('Bluetooth is turned off. Enable Bluetooth in Android Settings, then tap Refresh.')
+    const rawDevices: unknown = data.devices
+    const list = Array.isArray(rawDevices)
+      ? rawDevices
+      : typeof rawDevices === 'string'
+        ? JSON.parse(rawDevices)
+        : []
+    if (!Array.isArray(list)) throw new Error('Unexpected Bluetooth device list from Android plugin.')
+    if (list.length === 0) throw new Error(data.message || 'No paired Bluetooth devices found. Pair your printer in Android Settings > Bluetooth first, then tap Refresh.')
+    return list.map((d) => ({
       name: d.name || d.address,
       identifier: d.address,
       connectionType: 'bluetooth',
       status: 'bonded',
-      details: `${d.name || d.address} (${d.address}) · ${res.message || 'Paired in Android Bluetooth settings; Connect/Test Print verifies ESC/POS SPP.'}`,
+      details: `${d.name || d.address} (${d.address}) · ${data.message || 'Paired in Android Bluetooth settings; Connect/Test Print verifies ESC/POS SPP.'}`,
     }))
   }
   if (!isDesktopPrinting()) return []
