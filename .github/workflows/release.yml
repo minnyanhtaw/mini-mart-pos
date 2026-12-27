@@ -153,9 +153,21 @@ jobs:
         run: |
           set -euxo pipefail
           if [[ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]]; then
-            echo "ANDROID_SIGNING=missing" >> $GITHUB_ENV
-            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not configured. Building unsigned APK."
-            exit 0
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required for production release builds." >&2
+            echo "Configure it in Settings > Secrets and variables > Actions." >&2
+            exit 1
+          fi
+          if [[ -z "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" ]]; then
+            echo "ERROR: ANDROID_KEYSTORE_PASSWORD secret is required." >&2
+            exit 1
+          fi
+          if [[ -z "${{ secrets.ANDROID_KEY_ALIAS }}" ]]; then
+            echo "ERROR: ANDROID_KEY_ALIAS secret is required." >&2
+            exit 1
+          fi
+          if [[ -z "${{ secrets.ANDROID_KEY_PASSWORD }}" ]]; then
+            echo "ERROR: ANDROID_KEY_PASSWORD secret is required." >&2
+            exit 1
           fi
           KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_PATH"
