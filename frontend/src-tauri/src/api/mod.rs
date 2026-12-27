@@ -1071,8 +1071,8 @@ mod tests {
         let backup_dir = dir.join("backups");
         fs::create_dir_all(&media_dir).unwrap();
         db::initialize(&db_path, &backup_dir).unwrap();
-            let mut conn = db::open_connection(&db_path).unwrap();
-            db::seed_demo_data(&mut conn).unwrap();
+        let mut conn = db::open_connection(&db_path).unwrap();
+        db::seed_demo_data(&mut conn).unwrap();
         let base = start(&db_path, media_dir.clone()).unwrap();
         assert!(base.starts_with("http://127.0.0.1:"));
         let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
