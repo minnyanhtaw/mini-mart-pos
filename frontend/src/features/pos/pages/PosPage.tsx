@@ -4,6 +4,8 @@ import { toast } from 'sonner'
 import { Minus, Plus, ScanLine, Trash2 } from 'lucide-react'
 import { api, productImageUrl } from '@/lib/api'
 import { useDebounce } from '@/hooks/useDebounce'
+import { getPrinterConfig, isDesktopPrinting, printReceiptJob } from '@/lib/printer'
+import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NumberInput } from '@/components/ui/number-input'
@@ -262,6 +264,7 @@ export function PosPage() {
       }
       const { data } = await api.post('/sales', payload)
       toast.success(`ရောင်းချပြီးပါပြီ · ${data.invoice_no}`)
+      const completedSale = data
       setCart([])
       setCustomerId('')
       setDiscount('0')
@@ -273,7 +276,36 @@ export function PosPage() {
       setNote('')
       setErrors({})
       setCheckoutOpen(false)
-      navigate(`/sales/${data.id}`)
+
+      if (isDesktopPrinting()) {
+        void (async () => {
+          try {
+            const config = await getPrinterConfig()
+            if (!config.autoPrintAfterSale) return
+            const [shopRes, saleRes] = await Promise.all([
+              api.get('/settings/receipt').catch(() => null),
+              api.get(`/sales/${completedSale.id}`).catch(() => null),
+            ])
+            const saleForPrint = saleRes?.data ?? completedSale
+            const shop = shopRes?.data?.data ?? {}
+            const receipt = receiptDataFromSale(saleForPrint, { ...shop, receipt_footer: config.receiptFooter || shop.receipt_footer })
+            const rasterBase64 = await renderReceiptPngBase64(receipt, config)
+            const result = await printReceiptJob({
+              rasterBase64,
+              cut: true,
+              feedLines: 3,
+              copies: config.copies,
+              jobId: `sale-${completedSale.id}`,
+            })
+            if (result.ok) toast.success('Receipt printed')
+            else toast.error(`Sale saved, but printing failed: ${result.message}`)
+          } catch (err: any) {
+            toast.error(`Sale saved, but printing failed: ${err?.message || 'Unknown printer error'}`)
+          }
+        })()
+      }
+
+      navigate(`/sales/${completedSale.id}`)
     } catch (err: any) {
       const message = err.response?.data?.errors?.items?.[0]
         || err.response?.data?.errors?.discount_amount?.[0]

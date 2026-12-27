@@ -81,7 +81,8 @@ mod tests {
 
     #[test]
     fn save_and_load_round_trip() {
-        let dir = std::env::temp_dir().join(format!("mini-mart-pos-zoom-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mini-mart-pos-zoom-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         save_zoom(&dir, 1.25).unwrap();

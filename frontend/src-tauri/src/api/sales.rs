@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
+use super::catalog::{query_json_rows, sql_param};
+use super::customers_inventory::product_conversion_factors;
 use super::{
     error_response, i64_field, i64_param, json_response, paginate_response, parse_form, parse_json,
     validation_response, ApiResponse, AuthUser,
 };
-use super::catalog::{query_json_rows, sql_param};
-use super::customers_inventory::product_conversion_factors;
 
 pub(super) fn handle(
     conn: &mut Connection,
@@ -19,7 +19,11 @@ pub(super) fn handle(
     content_type: &str,
     body: &[u8],
 ) -> ApiResponse {
-    let segments: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let segments: Vec<&str> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
     match segments.as_slice() {
         ["sales"] => match method {
             "GET" => sales_index(conn, query),
@@ -31,13 +35,23 @@ pub(super) fn handle(
             "DELETE" => sales_destroy(conn, id),
             _ => error_response(404, "Not found."),
         },
-        _ => super::dashboard_reports_users_settings::handle(conn, user, method, path, query, content_type, body),
+        _ => super::dashboard_reports_users_settings::handle(
+            conn,
+            user,
+            method,
+            path,
+            query,
+            content_type,
+            body,
+        ),
     }
 }
 
 fn parse_body(body: &[u8], content_type: &str) -> Result<Map<String, Value>, ApiResponse> {
     let lower = content_type.to_ascii_lowercase();
-    if lower.starts_with("multipart/form-data") || lower.starts_with("application/x-www-form-urlencoded") {
+    if lower.starts_with("multipart/form-data")
+        || lower.starts_with("application/x-www-form-urlencoded")
+    {
         parse_form(body, content_type).map(|(data, _)| data)
     } else {
         parse_json(body)
@@ -45,7 +59,8 @@ fn parse_body(body: &[u8], content_type: &str) -> Result<Map<String, Value>, Api
 }
 
 fn id_param(id: &str) -> Result<i64, ApiResponse> {
-    id.parse::<i64>().map_err(|_| error_response(404, "Not found."))
+    id.parse::<i64>()
+        .map_err(|_| error_response(404, "Not found."))
 }
 
 fn validation_error(key: &str, message: impl AsRef<str>) -> ApiResponse {
@@ -66,7 +81,9 @@ fn str_field<'a>(data: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 }
 
 fn json_i64(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
 fn sale_summary_row_to_payload(mut row: Value) -> Value {
@@ -76,8 +93,18 @@ fn sale_summary_row_to_payload(mut row: Value) -> Value {
         let user_name = obj.remove("user_name");
         let customer_id = obj.get("customer_id").cloned().unwrap_or(Value::Null);
         let user_id = obj.get("user_id").cloned().unwrap_or(Value::Null);
-        obj.insert("customer".into(), customer_name.map(|name| json!({"id": customer_id, "name": name, "phone": customer_phone})).unwrap_or(Value::Null));
-        obj.insert("user".into(), user_name.map(|name| json!({"id": user_id, "name": name})).unwrap_or(Value::Null));
+        obj.insert(
+            "customer".into(),
+            customer_name
+                .map(|name| json!({"id": customer_id, "name": name, "phone": customer_phone}))
+                .unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "user".into(),
+            user_name
+                .map(|name| json!({"id": user_id, "name": name}))
+                .unwrap_or(Value::Null),
+        );
     }
     row
 }
@@ -88,7 +115,9 @@ fn sales_index(conn: &Connection, query: &HashMap<String, String>) -> ApiRespons
     if let Some(search) = query.get("search").filter(|s| !s.is_empty()) {
         let term = format!("%{}%", search);
         clauses.push("(s.invoice_no LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)".into());
-        for _ in 0..3 { params.push(json!(term)); }
+        for _ in 0..3 {
+            params.push(json!(term));
+        }
     }
     for key in ["status", "payment_status"] {
         if let Some(v) = query.get(key).filter(|s| !s.is_empty()) {
@@ -113,10 +142,27 @@ fn sales_index(conn: &Connection, query: &HashMap<String, String>) -> ApiRespons
         Some("invoice_no") => "s.invoice_no",
         _ => "s.created_at",
     };
-    let dir = if query.get("dir").map(|s| s.as_str()) == Some("asc") { "ASC" } else { "DESC" };
-    let where_sql = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
-    let count_sql = format!("SELECT COUNT(*) FROM sales s LEFT JOIN customers c ON c.id = s.customer_id{}", where_sql);
-    let total: i64 = conn.query_row(&count_sql, rusqlite::params_from_iter(params.iter().map(sql_param).collect::<Vec<_>>()), |r| r.get(0)).unwrap_or(0);
+    let dir = if query.get("dir").map(|s| s.as_str()) == Some("asc") {
+        "ASC"
+    } else {
+        "DESC"
+    };
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM sales s LEFT JOIN customers c ON c.id = s.customer_id{}",
+        where_sql
+    );
+    let total: i64 = conn
+        .query_row(
+            &count_sql,
+            rusqlite::params_from_iter(params.iter().map(sql_param).collect::<Vec<_>>()),
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     let page = i64_param(query, "page").unwrap_or(1).max(1);
     let per_page = i64_param(query, "per_page").unwrap_or(10).clamp(1, 100);
     let mut paged = params;
@@ -146,9 +192,21 @@ fn sale_payload(conn: &Connection, sale_id: i64) -> Option<Value> {
     let customer_id = obj.get("customer_id").cloned().unwrap_or(Value::Null);
     let user_id = obj.get("user_id").cloned().unwrap_or(Value::Null);
     let customer = customer_id.as_i64().and_then(|id| {
-        query_json_rows(conn, "SELECT id, name, phone, outstanding_balance FROM customers WHERE id = ?1", &[json!(id)]).into_iter().next()
+        query_json_rows(
+            conn,
+            "SELECT id, name, phone, outstanding_balance FROM customers WHERE id = ?1",
+            &[json!(id)],
+        )
+        .into_iter()
+        .next()
     });
-    let user = query_json_rows(conn, "SELECT id, name FROM users WHERE id = ?1", &[json!(user_id)]).into_iter().next();
+    let user = query_json_rows(
+        conn,
+        "SELECT id, name FROM users WHERE id = ?1",
+        &[json!(user_id)],
+    )
+    .into_iter()
+    .next();
     obj.insert("customer".into(), customer.unwrap_or(Value::Null));
     obj.insert("user".into(), user.unwrap_or(Value::Null));
 
@@ -172,11 +230,23 @@ fn sale_payload(conn: &Connection, sale_id: i64) -> Option<Value> {
             let unit_name = m.remove("unit_name");
             let product_id = m.get("product_id").cloned().unwrap_or(Value::Null);
             let unit_id = m.get("unit_id").cloned().unwrap_or(Value::Null);
-            m.insert("product".into(), product_name.map(|name| json!({
-                "id": product_id, "name": name, "sku": product_sku,
-                "barcode": product_barcode, "image_path": product_image_path,
-            })).unwrap_or(Value::Null));
-            m.insert("unit".into(), unit_name.map(|name| json!({"id": unit_id, "name": name})).unwrap_or(Value::Null));
+            m.insert(
+                "product".into(),
+                product_name
+                    .map(|name| {
+                        json!({
+                            "id": product_id, "name": name, "sku": product_sku,
+                            "barcode": product_barcode, "image_path": product_image_path,
+                        })
+                    })
+                    .unwrap_or(Value::Null),
+            );
+            m.insert(
+                "unit".into(),
+                unit_name
+                    .map(|name| json!({"id": unit_id, "name": name}))
+                    .unwrap_or(Value::Null),
+            );
         }
         row
     })
@@ -193,7 +263,12 @@ fn sale_payload(conn: &Connection, sale_id: i64) -> Option<Value> {
         if let Some(m) = row.as_object_mut() {
             let user_name = m.remove("user_name");
             let user_id = m.get("user_id").cloned().unwrap_or(Value::Null);
-            m.insert("user".into(), user_name.map(|name| json!({"id": user_id, "name": name})).unwrap_or(Value::Null));
+            m.insert(
+                "user".into(),
+                user_name
+                    .map(|name| json!({"id": user_id, "name": name}))
+                    .unwrap_or(Value::Null),
+            );
         }
         row
     })
@@ -214,11 +289,21 @@ fn sales_show(conn: &Connection, id: &str) -> ApiResponse {
 }
 
 fn generate_invoice_no(conn: &Connection) -> String {
-    let date = conn.query_row("SELECT strftime('%Y%m%d','now')", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "00000000".to_string());
+    let date = conn
+        .query_row("SELECT strftime('%Y%m%d','now')", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap_or_else(|_| "00000000".to_string());
     for _ in 0..100 {
         let n = (rand::random::<u32>() % 99999) + 1;
         let candidate = format!("INV-{}-{:05}", date, n);
-        let exists: i64 = conn.query_row("SELECT COUNT(*) FROM sales WHERE invoice_no = ?1", [&candidate], |r| r.get(0)).unwrap_or(0);
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sales WHERE invoice_no = ?1",
+                [&candidate],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         if exists == 0 {
             return candidate;
         }
@@ -226,74 +311,150 @@ fn generate_invoice_no(conn: &Connection) -> String {
     format!("INV-{}-{}", date, rand::random::<u64>())
 }
 
-fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type: &str) -> ApiResponse {
+fn sales_store(
+    conn: &mut Connection,
+    user: &AuthUser,
+    body: &[u8],
+    content_type: &str,
+) -> ApiResponse {
     let data = match parse_body(body, content_type) {
         Ok(v) => v,
         Err(e) => return e,
     };
     let mut errors = Map::new();
-    let items = data.get("items").and_then(|v| v.as_array()).filter(|a| !a.is_empty());
+    let items = data
+        .get("items")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty());
     if items.is_none() {
         errors.insert("items".into(), json!(["The items field is required."]));
     }
-    let payment_method = str_field(&data, "payment_method").unwrap_or("").trim().to_string();
-    if !payment_method.is_empty() && !matches!(payment_method.as_str(), "cash" | "card" | "transfer" | "credit") {
-        errors.insert("payment_method".into(), json!(["The selected payment method is invalid."]));
+    let payment_method = str_field(&data, "payment_method")
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !payment_method.is_empty()
+        && !matches!(
+            payment_method.as_str(),
+            "cash" | "card" | "transfer" | "credit"
+        )
+    {
+        errors.insert(
+            "payment_method".into(),
+            json!(["The selected payment method is invalid."]),
+        );
     }
     let discount_amount = i64_field(&data, "discount_amount").unwrap_or(0);
     if discount_amount < 0 {
-        errors.insert("discount_amount".into(), json!(["The discount amount field must be at least 0."]));
+        errors.insert(
+            "discount_amount".into(),
+            json!(["The discount amount field must be at least 0."]),
+        );
     }
     let paid_amount = i64_field(&data, "paid_amount").unwrap_or(0);
     if paid_amount < 0 {
-        errors.insert("paid_amount".into(), json!(["The paid amount field must be at least 0."]));
+        errors.insert(
+            "paid_amount".into(),
+            json!(["The paid amount field must be at least 0."]),
+        );
     }
     if let Some(note) = str_field(&data, "note") {
         if note.chars().count() > 1000 {
-            errors.insert("note".into(), json!(["The note field may not be greater than 1000 characters."]));
+            errors.insert(
+                "note".into(),
+                json!(["The note field may not be greater than 1000 characters."]),
+            );
         }
     }
     if let Some(customer_id) = i64_field(&data, "customer_id") {
-        let exists: i64 = conn.query_row("SELECT COUNT(*) FROM customers WHERE id = ?1", [customer_id], |r| r.get(0)).unwrap_or(0);
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM customers WHERE id = ?1",
+                [customer_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         if exists == 0 {
-            errors.insert("customer_id".into(), json!(["The selected customer id is invalid."]));
+            errors.insert(
+                "customer_id".into(),
+                json!(["The selected customer id is invalid."]),
+            );
         }
     }
     let split_payments: Option<Vec<(String, i64)>> = match data.get("payments") {
         Some(Value::Array(arr)) if !arr.is_empty() => {
             let mut parsed = Vec::new();
             for (idx, p) in arr.iter().enumerate() {
-                let method = p.get("method").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                let amount = p.get("amount").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                let method = p
+                    .get("method")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let amount = p.get("amount").and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                });
                 if !matches!(method.as_str(), "cash" | "card" | "transfer") {
-                    errors.insert(format!("payments.{}.method", idx), json!(["The selected method is invalid."]));
+                    errors.insert(
+                        format!("payments.{}.method", idx),
+                        json!(["The selected method is invalid."]),
+                    );
                 }
                 if amount.is_none() || amount.unwrap() < 1 {
-                    errors.insert(format!("payments.{}.amount", idx), json!(["The amount field is required."]));
+                    errors.insert(
+                        format!("payments.{}.amount", idx),
+                        json!(["The amount field is required."]),
+                    );
                 }
-                if let Some(a) = amount { parsed.push((method, a)); }
+                if let Some(a) = amount {
+                    parsed.push((method, a));
+                }
             }
             Some(parsed)
         }
         Some(_) => {
-            errors.insert("payments".into(), json!(["The payments field must be an array."]));
+            errors.insert(
+                "payments".into(),
+                json!(["The payments field must be an array."]),
+            );
             None
         }
         None => None,
     };
     if let Some(arr) = items {
         for (idx, item) in arr.iter().enumerate() {
-            let pid = item.get("product_id").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
-            let qty = item.get("quantity").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+            let pid = item.get("product_id").and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            });
+            let qty = item.get("quantity").and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            });
             if pid.is_none() {
-                errors.insert(format!("items.{}.product_id", idx), json!(["The product id field is required."]));
+                errors.insert(
+                    format!("items.{}.product_id", idx),
+                    json!(["The product id field is required."]),
+                );
             }
             if qty.is_none() || qty.unwrap() < 1 {
-                errors.insert(format!("items.{}.quantity", idx), json!(["The quantity field is required."]));
+                errors.insert(
+                    format!("items.{}.quantity", idx),
+                    json!(["The quantity field is required."]),
+                );
             }
             for key in ["unit_price", "discount_amount"] {
-                if let Some(v) = item.get(key).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))) {
-                    if v < 0 { errors.insert(format!("items.{}.{}", idx, key), json!([format!("The {} field must be at least 0.", key)])); }
+                if let Some(v) = item.get(key).and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                }) {
+                    if v < 0 {
+                        errors.insert(
+                            format!("items.{}.{}", idx, key),
+                            json!([format!("The {} field must be at least 0.", key)]),
+                        );
+                    }
                 }
             }
         }
@@ -311,7 +472,13 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
     let mut subtotal = 0i64;
     for item in items {
         let product_id = item["product_id"].as_i64().unwrap_or(0);
-        let product_row = query_json_rows(&tx, "SELECT * FROM products WHERE id = ?1", &[json!(product_id)]).into_iter().next();
+        let product_row = query_json_rows(
+            &tx,
+            "SELECT * FROM products WHERE id = ?1",
+            &[json!(product_id)],
+        )
+        .into_iter()
+        .next();
         let product = match product_row {
             Some(v) => v,
             None => return validation_error("items", "ပစ္စည်း မတွေ့ရှိပါ"),
@@ -322,13 +489,19 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
         let unit_id = json_i64(item.get("unit_id").unwrap_or(&Value::Null)).unwrap_or(base_unit_id);
         let factors = product_conversion_factors(&tx, product_id);
         let (conversion, default_price, unit_cost) = if unit_id == base_unit_id {
-            (1i64, product["selling_price"].as_i64().unwrap_or(0), product["purchase_price"].as_i64().unwrap_or(0))
+            (
+                1i64,
+                product["selling_price"].as_i64().unwrap_or(0),
+                product["purchase_price"].as_i64().unwrap_or(0),
+            )
         } else {
             let pu = query_json_rows(&tx, "SELECT selling_price, purchase_price FROM product_units WHERE product_id = ?1 AND unit_id = ?2", &[json!(product_id), json!(unit_id)]).into_iter().next();
             match pu {
                 Some(pu) => {
                     let conv = *factors.get(&unit_id).unwrap_or(&1);
-                    let cost = pu["purchase_price"].as_i64().unwrap_or(product["purchase_price"].as_i64().unwrap_or(0) * conv);
+                    let cost = pu["purchase_price"]
+                        .as_i64()
+                        .unwrap_or(product["purchase_price"].as_i64().unwrap_or(0) * conv);
                     (conv, pu["selling_price"].as_i64().unwrap_or(0), cost)
                 }
                 None => return validation_error("items", format!("ယူနစ် မမှန်ပါ: {}", name)),
@@ -341,8 +514,10 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
         if stock < *entry {
             return validation_error("items", format!("လက်ကျန်မလုံလောက်ပါ: {}", name));
         }
-        let unit_price = json_i64(item.get("unit_price").unwrap_or(&Value::Null)).unwrap_or(default_price);
-        let line_discount = json_i64(item.get("discount_amount").unwrap_or(&Value::Null)).unwrap_or(0);
+        let unit_price =
+            json_i64(item.get("unit_price").unwrap_or(&Value::Null)).unwrap_or(default_price);
+        let line_discount =
+            json_i64(item.get("discount_amount").unwrap_or(&Value::Null)).unwrap_or(0);
         let gross = unit_price * quantity;
         if line_discount > gross {
             return validation_error("items", format!("လျှော့ဈေး မမှန်ပါ: {}", name));
@@ -370,7 +545,9 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
             let change = (split_total - grand_total).max(0);
             let mut overpayment = change;
             for i in (0..split.len()).rev() {
-                if overpayment <= 0 { break; }
+                if overpayment <= 0 {
+                    break;
+                }
                 let deduct = split[i].1.min(overpayment);
                 split[i].1 -= deduct;
                 overpayment -= deduct;
@@ -379,7 +556,11 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
             (split_total, change, Some(applied))
         }
         None => {
-            let paid = i64_field(&data, "paid_amount").unwrap_or(if payment_method == "credit" { 0 } else { grand_total });
+            let paid = i64_field(&data, "paid_amount").unwrap_or(if payment_method == "credit" {
+                0
+            } else {
+                grand_total
+            });
             (paid, (paid - grand_total).max(0), None)
         }
     };
@@ -391,7 +572,9 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
             Some(cid) => cid,
             None => return validation_error("customer_id", "အကြွေးရောင်းရန် ဖောက်သည် ရွေးချယ်ပါ"),
         };
-        let row = query_json_rows(&tx, "SELECT * FROM customers WHERE id = ?1", &[json!(cid)]).into_iter().next();
+        let row = query_json_rows(&tx, "SELECT * FROM customers WHERE id = ?1", &[json!(cid)])
+            .into_iter()
+            .next();
         let cust = match row {
             Some(v) => v,
             None => return validation_error("customer_id", "ဖောက်သည် မတွေ့ရှိပါ"),
@@ -455,7 +638,11 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
             }
         }
     } else if applied_payment > 0 {
-        let method = if payment_method.is_empty() || payment_method == "credit" { "cash" } else { payment_method.as_str() };
+        let method = if payment_method.is_empty() || payment_method == "credit" {
+            "cash"
+        } else {
+            payment_method.as_str()
+        };
         if let Err(e) = tx.execute(
             "INSERT INTO payments (created_by, updated_by, sale_id, customer_id, user_id, amount, method, type, reference)
              VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, 'sale', ?7)",
@@ -473,7 +660,13 @@ fn sales_store(conn: &mut Connection, user: &AuthUser, body: &[u8], content_type
             ) {
                 return error_response(500, &e.to_string());
             }
-            let balance_after = tx.query_row("SELECT outstanding_balance FROM customers WHERE id = ?1", [cid], |r| r.get::<_, i64>(0)).unwrap_or(0);
+            let balance_after = tx
+                .query_row(
+                    "SELECT outstanding_balance FROM customers WHERE id = ?1",
+                    [cid],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0);
             if let Err(e) = tx.execute(
                 "INSERT INTO customer_credit_ledgers (customer_id, user_id, type, amount, balance_after, reference_type, reference_id, note)
                  VALUES (?1, ?2, 'sale', ?3, ?4, 'App\\Models\\Sale', ?5, ?6)",
@@ -512,14 +705,20 @@ fn sales_destroy(conn: &mut Connection, id: &str) -> ApiResponse {
         Ok(t) => t,
         Err(e) => return error_response(500, &e.to_string()),
     };
-    let sale = query_json_rows(&tx, "SELECT * FROM sales WHERE id = ?1", &[json!(sale_id)]).into_iter().next();
+    let sale = query_json_rows(&tx, "SELECT * FROM sales WHERE id = ?1", &[json!(sale_id)])
+        .into_iter()
+        .next();
     let sale = match sale {
         Some(v) => v,
         None => return error_response(404, "Not found."),
     };
     let invoice_no = sale["invoice_no"].as_str().unwrap_or("").to_string();
     let sale_user_id = sale["user_id"].as_i64().unwrap_or(0);
-    let items = query_json_rows(&tx, "SELECT * FROM sale_items WHERE sale_id = ?1 ORDER BY id", &[json!(sale_id)]);
+    let items = query_json_rows(
+        &tx,
+        "SELECT * FROM sale_items WHERE sale_id = ?1 ORDER BY id",
+        &[json!(sale_id)],
+    );
     for item in items {
         let product_id = item["product_id"].as_i64().unwrap_or(0);
         let movement = query_json_rows(
@@ -539,7 +738,13 @@ fn sales_destroy(conn: &mut Connection, id: &str) -> ApiResponse {
         ) {
             return error_response(500, &e.to_string());
         }
-        let product_cost: i64 = tx.query_row("SELECT COALESCE(purchase_price, 0) FROM products WHERE id = ?1", [product_id], |r| r.get(0)).unwrap_or(0);
+        let product_cost: i64 = tx
+            .query_row(
+                "SELECT COALESCE(purchase_price, 0) FROM products WHERE id = ?1",
+                [product_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         if let Err(e) = tx.execute(
             "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note)
              VALUES (?1, ?2, 'return', ?3, ?4, 'App\\Models\\Sale', ?5, ?6)",
@@ -551,14 +756,27 @@ fn sales_destroy(conn: &mut Connection, id: &str) -> ApiResponse {
     let due_amount = sale["due_amount"].as_i64().unwrap_or(0);
     if let Some(customer_id) = sale["customer_id"].as_i64() {
         if due_amount > 0 {
-            let outstanding: Option<i64> = tx.query_row("SELECT outstanding_balance FROM customers WHERE id = ?1", [customer_id], |r| r.get(0)).optional().unwrap_or(None);
+            let outstanding: Option<i64> = tx
+                .query_row(
+                    "SELECT outstanding_balance FROM customers WHERE id = ?1",
+                    [customer_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
             if let Some(outstanding) = outstanding {
                 let revert = due_amount.min(outstanding);
                 if revert > 0 {
                     if let Err(e) = tx.execute("UPDATE customers SET outstanding_balance = outstanding_balance - ?1 WHERE id = ?2", params![revert, customer_id]) {
                         return error_response(500, &e.to_string());
                     }
-                    let balance_after = tx.query_row("SELECT outstanding_balance FROM customers WHERE id = ?1", [customer_id], |r| r.get::<_, i64>(0)).unwrap_or(0);
+                    let balance_after = tx
+                        .query_row(
+                            "SELECT outstanding_balance FROM customers WHERE id = ?1",
+                            [customer_id],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap_or(0);
                     if let Err(e) = tx.execute(
                         "INSERT INTO customer_credit_ledgers (customer_id, user_id, type, amount, balance_after, reference_type, reference_id, note)
                          VALUES (?1, ?2, 'void', ?3, ?4, 'App\\Models\\Sale', ?5, ?6)",
@@ -570,7 +788,10 @@ fn sales_destroy(conn: &mut Connection, id: &str) -> ApiResponse {
             }
         }
     }
-    if let Err(e) = tx.execute("DELETE FROM payments WHERE sale_id = ?1 AND type = 'sale'", [sale_id]) {
+    if let Err(e) = tx.execute(
+        "DELETE FROM payments WHERE sale_id = ?1 AND type = 'sale'",
+        [sale_id],
+    ) {
         return error_response(500, &e.to_string());
     }
     if let Err(e) = tx.execute("DELETE FROM sales WHERE id = ?1", [sale_id]) {
@@ -605,8 +826,12 @@ mod tests {
     impl TestApp {
         fn new() -> Self {
             let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let dir = std::env::temp_dir().join(format!("mini-mart-pos-sales-{}-{}", nanos, unique));
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir =
+                std::env::temp_dir().join(format!("mini-mart-pos-sales-{}-{}", nanos, unique));
             let _ = fs::remove_dir_all(&dir);
             let db_path = dir.join("mini-mart-pos.sqlite");
             let media_dir = dir.join("media");
@@ -645,7 +870,12 @@ mod tests {
                 "test",
             );
             let parsed: Value = serde_json::from_slice(&resp.body).unwrap();
-            assert!(resp.status < 500, "{} {}", resp.status, String::from_utf8_lossy(&resp.body));
+            assert!(
+                resp.status < 500,
+                "{} {}",
+                resp.status,
+                String::from_utf8_lossy(&resp.body)
+            );
             (resp.status, parsed)
         }
     }
@@ -696,7 +926,11 @@ mod tests {
         let (status, restored) = app.status("GET", &format!("/products/{}", pid), json!({}));
         assert_eq!(status, 200);
         assert_eq!(restored["stock"], start_stock);
-        let (status, movements) = app.status("GET", &format!("/stock-movements?product_id={}&type=return", pid), json!({}));
+        let (status, movements) = app.status(
+            "GET",
+            &format!("/stock-movements?product_id={}&type=return", pid),
+            json!({}),
+        );
         assert_eq!(status, 200);
         assert_eq!(movements["total"], 1);
     }
@@ -707,40 +941,60 @@ mod tests {
         let (status, customer) = app.status("POST", "/customers", json!({ "name": "credit" }));
         assert_eq!(status, 201);
         let cid = customer["id"].as_i64().unwrap();
-        app.state.conn.lock().unwrap()
-            .execute("UPDATE customers SET credit_limit = 1500 WHERE id = ?1", [cid])
+        app.state
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE customers SET credit_limit = 1500 WHERE id = ?1",
+                [cid],
+            )
             .unwrap();
         let (_, products) = app.status("GET", "/products?all=1", json!({}));
         let p = products["data"][0].clone();
         let pid = p["id"].as_i64().unwrap();
         let uid = p["unit_id"].as_i64().unwrap();
 
-        let (status, err) = app.status("POST", "/sales", json!({
-            "customer_id": cid,
-            "payment_method": "credit",
-            "items": [{ "product_id": pid, "unit_id": uid, "quantity": 1, "unit_price": 2000 }],
-        }));
+        let (status, err) = app.status(
+            "POST",
+            "/sales",
+            json!({
+                "customer_id": cid,
+                "payment_method": "credit",
+                "items": [{ "product_id": pid, "unit_id": uid, "quantity": 1, "unit_price": 2000 }],
+            }),
+        );
         assert_eq!(status, 422);
         assert_eq!(err["errors"]["customer_id"][0], "အကြွေးကန့်သတ်ချက် ကျော်လွန်နေပါသည်");
 
-        let (status, sale) = app.status("POST", "/sales", json!({
-            "customer_id": cid,
-            "payment_method": "credit",
-            "items": [{ "product_id": pid, "unit_id": uid, "quantity": 1, "unit_price": 1200 }],
-        }));
+        let (status, sale) = app.status(
+            "POST",
+            "/sales",
+            json!({
+                "customer_id": cid,
+                "payment_method": "credit",
+                "items": [{ "product_id": pid, "unit_id": uid, "quantity": 1, "unit_price": 1200 }],
+            }),
+        );
         assert_eq!(status, 201, "{}", sale);
         assert_eq!(sale["due_amount"], 1200);
         assert_eq!(sale["payment_status"], "due");
         assert_eq!(sale["payments"].as_array().unwrap().len(), 0);
 
-        let (status, statement) = app.status("GET", &format!("/customers/{}/statement", cid), json!({}));
+        let (status, statement) =
+            app.status("GET", &format!("/customers/{}/statement", cid), json!({}));
         assert_eq!(status, 200);
         assert_eq!(statement["summary"]["outstanding_balance"], 1200);
         assert_eq!(statement["ledgers"][0]["type"], "sale");
 
-        let (status, _) = app.status("DELETE", &format!("/sales/{}", sale["id"].as_i64().unwrap()), json!({}));
+        let (status, _) = app.status(
+            "DELETE",
+            &format!("/sales/{}", sale["id"].as_i64().unwrap()),
+            json!({}),
+        );
         assert_eq!(status, 200);
-        let (status, statement) = app.status("GET", &format!("/customers/{}/statement", cid), json!({}));
+        let (status, statement) =
+            app.status("GET", &format!("/customers/{}/statement", cid), json!({}));
         assert_eq!(status, 200);
         assert_eq!(statement["summary"]["outstanding_balance"], 0);
         assert_eq!(statement["ledgers"][0]["type"], "void");
@@ -750,20 +1004,30 @@ mod tests {
     fn unit_conversion_sale_and_stock_guard_match_laravel() {
         let app = TestApp::new();
         let (_, products) = app.status("GET", "/products?all=1", json!({}));
-        let product = products["data"].as_array().unwrap().iter()
-            .find(|p| p["barcode"] == "885000000001").unwrap().clone();
+        let product = products["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["barcode"] == "885000000001")
+            .unwrap()
+            .clone();
         let pid = product["id"].as_i64().unwrap();
         let start_stock = product["stock"].as_i64().unwrap();
         let carton = &product["product_units"][1];
         let unit_id = carton["unit_id"].as_i64().unwrap();
-        let conversion = product["product_units"][0]["conversion_factor"].as_i64().unwrap()
+        let conversion = product["product_units"][0]["conversion_factor"]
+            .as_i64()
+            .unwrap()
             * carton["conversion_factor"].as_i64().unwrap();
 
         let (status, err) = app.status("POST", "/sales", json!({
             "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 999999, "unit_price": 1000 }],
         }));
         assert_eq!(status, 422);
-        assert_eq!(err["errors"]["items"][0], format!("လက်ကျန်မလုံလောက်ပါ: {}", product["name"].as_str().unwrap()));
+        assert_eq!(
+            err["errors"]["items"][0],
+            format!("လက်ကျန်မလုံလောက်ပါ: {}", product["name"].as_str().unwrap())
+        );
 
         let (status, sale) = app.status("POST", "/sales", json!({
             "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 1, "unit_price": 1000 }],

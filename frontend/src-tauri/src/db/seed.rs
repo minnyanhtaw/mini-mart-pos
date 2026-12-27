@@ -179,7 +179,8 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
         .map_err(|e| e.to_string())?;
     }
 
-    let password_hash = bcrypt::hash("asdffdsa", bcrypt::DEFAULT_COST).map_err(|e| e.to_string())?;
+    let password_hash =
+        bcrypt::hash("asdffdsa", bcrypt::DEFAULT_COST).map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO users (name, email, password, is_active) VALUES (?1, ?2, ?3, 1)",
         params!["Admin", "admin@gmail.com", password_hash],
@@ -263,7 +264,9 @@ fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), St
         .map_err(|e| e.to_string())?;
         let product_id = tx.last_insert_rowid();
 
-        for (unit_key, conversion_factor, purchase_price, selling_price, wholesale_price) in def.units {
+        for (unit_key, conversion_factor, purchase_price, selling_price, wholesale_price) in
+            def.units
+        {
             let unit_id = *unit_ids.get(unit_key).ok_or("missing product unit")?;
             tx.execute(
                 "INSERT INTO product_units (

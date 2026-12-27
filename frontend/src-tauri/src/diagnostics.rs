@@ -43,7 +43,13 @@ pub fn path() -> Option<String> {
 pub fn log(category: &str, message: &str) {
     let clean: String = message
         .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\n' || c == '\r' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .take(2000)
         .collect();
     let line = format!("{} [{}] {}\n", timestamp(), category, clean);
@@ -55,7 +61,11 @@ pub fn log(category: &str, message: &str) {
                     let _ = fs::rename(&diag.path, rotated);
                 }
             }
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&diag.path) {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&diag.path)
+            {
                 let _ = file.write_all(line.as_bytes());
             }
         }
@@ -65,7 +75,10 @@ pub fn log(category: &str, message: &str) {
 
 pub fn log_api(method: &str, path: &str, status: u16, elapsed_ms: u128, error: Option<&str>) {
     let message = match error {
-        Some(err) => format!("{} {} -> {} ({}ms) error={}", method, path, status, elapsed_ms, err),
+        Some(err) => format!(
+            "{} {} -> {} ({}ms) error={}",
+            method, path, status, elapsed_ms, err
+        ),
         None => format!("{} {} -> {} ({}ms)", method, path, status, elapsed_ms),
     };
     log("api", &message);
@@ -106,7 +119,14 @@ pub fn log_migration(applied: usize, result: Result<(), String>) {
 
 pub fn log_seed(result: Result<bool, String>) {
     match result {
-        Ok(seeded) => log("seed", if seeded { "seeded new database" } else { "existing data preserved" }),
+        Ok(seeded) => log(
+            "seed",
+            if seeded {
+                "seeded new database"
+            } else {
+                "existing data preserved"
+            },
+        ),
         Err(e) => log("seed", &format!("failed: {}", e)),
     }
 }

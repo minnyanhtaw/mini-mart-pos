@@ -1,6 +1,7 @@
 mod api;
 mod db;
 mod diagnostics;
+mod printing;
 mod zoom;
 
 use std::fs;
@@ -15,6 +16,7 @@ struct AppState {
     db_path: PathBuf,
     media_dir: PathBuf,
     backup_dir: PathBuf,
+    print_jobs: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Serialize)]
@@ -25,7 +27,9 @@ struct DesktopBootstrap {
     diagnostics_path: String,
 }
 
-fn app_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, PathBuf), String> {
+fn app_dirs(
+    app: &tauri::AppHandle,
+) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, PathBuf), String> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let logs = data.join("logs");
@@ -34,7 +38,13 @@ fn app_dirs(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf, PathBuf, PathBu
     let backups = data.join("backups");
     fs::create_dir_all(&media).map_err(|e| e.to_string())?;
     fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
-    Ok((data.clone(), logs, media, backups, data.join("mini-mart-pos.sqlite")))
+    Ok((
+        data.clone(),
+        logs,
+        media,
+        backups,
+        data.join("mini-mart-pos.sqlite"),
+    ))
 }
 
 #[tauri::command]
@@ -103,6 +113,58 @@ fn restore_database(state: State<AppState>, backup_path: String) -> Result<(), S
     )
 }
 
+#[tauri::command]
+fn printer_get_config(state: State<AppState>) -> printing::PrinterConfig {
+    printing::load_config(&state.data_dir)
+}
+
+#[tauri::command]
+fn printer_save_config(
+    state: State<AppState>,
+    config: printing::PrinterConfig,
+) -> Result<printing::PrinterConfig, String> {
+    printing::save_config(&state.data_dir, config)
+}
+
+#[tauri::command]
+fn printer_discover() -> Vec<printing::discovery::DiscoveredPrinter> {
+    printing::discovery::discover_all()
+}
+
+#[tauri::command]
+fn printer_test_connection(state: State<AppState>) -> printing::PrinterStatus {
+    printing::test_connection(&state.data_dir)
+}
+
+#[tauri::command]
+fn printer_print_job(
+    state: State<AppState>,
+    job: printing::PrintJob,
+) -> Result<printing::PrintResult, String> {
+    if let Some(job_id) = job.job_id.clone() {
+        let mut seen = state.print_jobs.lock().map_err(|e| e.to_string())?;
+        if !seen.insert(job_id.clone()) {
+            diagnostics::log(
+                "printer",
+                &format!("duplicate print job ignored: {}", job_id),
+            );
+            return Ok(printing::PrintResult {
+                ok: true,
+                message: "Duplicate print job ignored".into(),
+                transport: "duplicate-guard".into(),
+                job_id: Some(job_id),
+            });
+        }
+        if seen.len() > 200 {
+            // keep bounded
+            let keep: std::collections::HashSet<String> = seen.iter().cloned().take(100).collect();
+            *seen = keep;
+            seen.insert(job_id);
+        }
+    }
+    Ok(printing::print_job(&state.data_dir, job))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -141,6 +203,7 @@ pub fn run() {
                 db_path,
                 media_dir,
                 backup_dir,
+                print_jobs: std::sync::Mutex::new(std::collections::HashSet::new()),
             });
 
             if let Some(window) = app.get_webview_window("main") {
@@ -162,7 +225,12 @@ pub fn run() {
             zoom_set,
             zoom_in,
             zoom_out,
-            zoom_reset
+            zoom_reset,
+            printer_get_config,
+            printer_save_config,
+            printer_discover,
+            printer_test_connection,
+            printer_print_job
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

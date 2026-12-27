@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Printer } from 'lucide-react'
+import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { paymentMethodLabel, type Sale } from '../hooks/useSales'
+import { getPrinterConfig, isDesktopPrinting, printReceiptJob } from '@/lib/printer'
+import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
@@ -21,11 +24,39 @@ export function SaleDetailPage() {
   const { id } = useParams()
   const [sale, setSale] = useState<Sale | null>(null)
   const [shop, setShop] = useState<ReceiptSettings>({})
+  const [printing, setPrinting] = useState(false)
 
   useEffect(() => {
     api.get(`/sales/${id}`).then((r) => setSale(r.data)).catch(() => undefined)
     api.get('/settings/receipt').then((r) => setShop(r.data.data || {})).catch(() => undefined)
   }, [id])
+
+  const onNativePrint = async () => {
+    if (!sale) return
+    if (!isDesktopPrinting()) {
+      window.print()
+      return
+    }
+    setPrinting(true)
+    try {
+      const config = await getPrinterConfig()
+      const receipt = receiptDataFromSale(sale, { ...shop, receipt_footer: config.receiptFooter || shop.receipt_footer })
+      const rasterBase64 = await renderReceiptPngBase64(receipt, config)
+      const result = await printReceiptJob({
+        rasterBase64,
+        cut: true,
+        feedLines: 3,
+        copies: config.copies,
+        jobId: `sale-${sale.id}-${Date.now()}`,
+      })
+      if (result.ok) toast.success(result.message)
+      else toast.error(result.message)
+    } catch (err: any) {
+      toast.error(err?.message || 'Print failed')
+    } finally {
+      setPrinting(false)
+    }
+  }
 
   if (!sale) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
 
@@ -35,7 +66,7 @@ export function SaleDetailPage() {
     <div className="space-y-5">
       <div className="print:hidden space-y-5">
         <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ရောင်းအားများ', to: '/sales' }, { label: sale.invoice_no }]} />
-        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<Button onClick={() => window.print()}><Printer className="mr-1 size-4" />Print</Button>} />
+        <PageHeader title="ဘောက်ချာ အသေးစိတ်" description={sale.invoice_no} action={<div className="flex gap-2"><Button variant="outline" onClick={() => window.print()}><Printer className="mr-1 size-4" />Browser Print</Button><Button onClick={() => void onNativePrint()} disabled={printing}><Printer className="mr-1 size-4" />{printing ? 'Printing...' : (isDesktopPrinting() ? 'Print Receipt' : 'Print')}</Button></div>} />
       </div>
 
       <div className="flex justify-center">

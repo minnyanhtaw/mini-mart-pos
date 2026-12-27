@@ -1,13 +1,13 @@
 mod schema;
 mod seed;
 
+use rusqlite::Connection;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use rusqlite::Connection;
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -111,8 +111,14 @@ pub fn restore_db(backup_path: &Path, db_path: &Path, backup_dir: &Path) -> Resu
     fs::copy(&backup, &temp).map_err(|e| e.to_string())?;
     fs::rename(&temp, db_path).map_err(|e| e.to_string())?;
 
-    let wal = db_path.with_file_name(format!("{}-wal", db_path.file_name().unwrap().to_string_lossy()));
-    let shm = db_path.with_file_name(format!("{}-shm", db_path.file_name().unwrap().to_string_lossy()));
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap().to_string_lossy()
+    ));
+    let shm = db_path.with_file_name(format!(
+        "{}-shm",
+        db_path.file_name().unwrap().to_string_lossy()
+    ));
     let _ = fs::remove_file(wal);
     let _ = fs::remove_file(shm);
     Ok(())
@@ -181,7 +187,9 @@ mod tests {
         let dir = TestDir::new();
         let mut conn = initialize(&dir.db(), &dir.backups()).unwrap();
         let applied: i64 = conn
-            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(applied as usize, schema::MIGRATIONS.len());
         assert!(pending_migrations(&conn).unwrap().is_empty());
@@ -216,8 +224,19 @@ mod tests {
             assert!(table_exists(&conn, table), "missing table {}", table);
         }
 
-        for dropped in ["roles", "role_user", "permission_role", "expenses", "expense_categories", "activity_logs"] {
-            assert!(!table_exists(&conn, dropped), "unexpected table {}", dropped);
+        for dropped in [
+            "roles",
+            "role_user",
+            "permission_role",
+            "expenses",
+            "expense_categories",
+            "activity_logs",
+        ] {
+            assert!(
+                !table_exists(&conn, dropped),
+                "unexpected table {}",
+                dropped
+            );
         }
 
         assert!(run_migrations(&mut conn).unwrap() == 0);
@@ -258,11 +277,15 @@ mod tests {
     fn seed_does_not_overwrite_existing_data() {
         let dir = TestDir::new();
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        let perms_before: i64 = conn.query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0)).unwrap();
+        let perms_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0))
+            .unwrap();
         drop(conn);
 
         let conn = initialize(&dir.db(), &dir.backups()).unwrap();
-        let perms_after: i64 = conn.query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0)).unwrap();
+        let perms_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM permissions", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(perms_before, perms_after);
     }
 
@@ -283,7 +306,13 @@ mod tests {
         restore_db(&backup, &dir.db(), &dir.backups()).unwrap();
         assert!(dir.db().exists());
         let conn = open_connection(&dir.db()).unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0)).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 1);
     }
 
@@ -300,9 +329,21 @@ mod tests {
             let conn = initialize(&dir.db(), &dir.backups()).unwrap();
             assert!(pending_migrations(&conn).unwrap().is_empty());
 
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'fresh@example.com'", [], |row| row.get(0)).unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE email = 'fresh@example.com'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
             assert_eq!(count, 1);
-            let admin_count: i64 = conn.query_row("SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0)).unwrap();
+            let admin_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE email = 'admin@gmail.com'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
             assert_eq!(admin_count, 1);
         }
     }

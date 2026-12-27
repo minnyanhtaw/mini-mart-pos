@@ -18,8 +18,8 @@ use crate::diagnostics;
 
 mod catalog;
 mod customers_inventory;
-mod sales;
 mod dashboard_reports_users_settings;
+mod sales;
 
 const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 
@@ -87,7 +87,10 @@ fn error_response(status: u16, message: &str) -> ApiResponse {
 }
 
 fn validation_response(errors: Map<String, Value>) -> ApiResponse {
-    json_response(422, json!({ "message": "The given data was invalid.", "errors": errors }))
+    json_response(
+        422,
+        json!({ "message": "The given data was invalid.", "errors": errors }),
+    )
 }
 
 fn parse_json(body: &[u8]) -> Result<Map<String, Value>, ApiResponse> {
@@ -108,13 +111,19 @@ pub fn query_map(url: &str) -> HashMap<String, String> {
             continue;
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        out.insert(percent_decode(k).unwrap_or_else(|_| k.to_string()), percent_decode(v).unwrap_or_else(|_| v.to_string()));
+        out.insert(
+            percent_decode(k).unwrap_or_else(|_| k.to_string()),
+            percent_decode(v).unwrap_or_else(|_| v.to_string()),
+        );
     }
     out
 }
 
 pub fn bool_param(query: &HashMap<String, String>, key: &str) -> bool {
-    matches!(query.get(key).map(|s| s.as_str()), Some("1") | Some("true") | Some("True") | Some("on") | Some("yes"))
+    matches!(
+        query.get(key).map(|s| s.as_str()),
+        Some("1") | Some("true") | Some("True") | Some("on") | Some("yes")
+    )
 }
 
 pub fn i64_param(query: &HashMap<String, String>, key: &str) -> Option<i64> {
@@ -123,7 +132,11 @@ pub fn i64_param(query: &HashMap<String, String>, key: &str) -> Option<i64> {
 
 pub fn paginate_response(items: Vec<Value>, total: i64, page: i64, per_page: i64) -> Value {
     let last_page = ((total + per_page - 1) / per_page).max(1);
-    let from = if total > 0 { (page - 1) * per_page + 1 } else { 0 };
+    let from = if total > 0 {
+        (page - 1) * per_page + 1
+    } else {
+        0
+    };
     let to = (page * per_page).min(total);
     json!({
         "data": items,
@@ -138,13 +151,18 @@ pub fn paginate_response(items: Vec<Value>, total: i64, page: i64, per_page: i64
     })
 }
 
-pub fn parse_form(body: &[u8], content_type: &str) -> Result<(Map<String, Value>, Option<(String, Vec<u8>)>), ApiResponse> {
+pub fn parse_form(
+    body: &[u8],
+    content_type: &str,
+) -> Result<(Map<String, Value>, Option<(String, Vec<u8>)>), ApiResponse> {
     let lower = content_type.to_ascii_lowercase();
     if lower.starts_with("application/x-www-form-urlencoded") {
         let text = String::from_utf8_lossy(body);
         let mut map = Map::new();
         for pair in text.split('&') {
-            if pair.is_empty() { continue; }
+            if pair.is_empty() {
+                continue;
+            }
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let key = percent_decode(k).unwrap_or_else(|_| k.to_string());
             let val = percent_decode(v).unwrap_or_else(|_| v.to_string());
@@ -192,7 +210,9 @@ pub fn parse_form(body: &[u8], content_type: &str) -> Result<(Map<String, Value>
 
 fn insert_form_value(map: &mut Map<String, Value>, key: &str, value: String) {
     if let Some(array_key) = key.strip_suffix("[]") {
-        let entry = map.entry(array_key.to_string()).or_insert_with(|| json!([]));
+        let entry = map
+            .entry(array_key.to_string())
+            .or_insert_with(|| json!([]));
         if let Some(arr) = entry.as_array_mut() {
             arr.push(Value::String(value));
         }
@@ -242,7 +262,10 @@ fn str_field<'a>(data: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 
 #[allow(dead_code)]
 fn i64_field(data: &Map<String, Value>, key: &str) -> Option<i64> {
-    data.get(key).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+    data.get(key).and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    })
 }
 
 fn valid_email(email: &str) -> bool {
@@ -250,7 +273,9 @@ fn valid_email(email: &str) -> bool {
     !trimmed.is_empty()
         && !trimmed.contains(char::is_whitespace)
         && trimmed.matches('@').count() == 1
-        && trimmed.split_once('@').map_or(false, |(_, host)| host.contains('.'))
+        && trimmed
+            .split_once('@')
+            .map_or(false, |(_, host)| host.contains('.'))
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -311,7 +336,16 @@ fn authenticate(conn: &Connection, auth: Option<&str>) -> Result<AuthUser, ApiRe
              JOIN users u ON u.id = t.tokenable_id AND t.tokenable_type = 'App\\Models\\User'
              WHERE t.token = ?1 AND (t.expires_at IS NULL OR t.expires_at > datetime('now'))",
             [token_hash],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .ok();
     let (id, name, email, phone, is_active, _token_id) =
@@ -319,7 +353,8 @@ fn authenticate(conn: &Connection, auth: Option<&str>) -> Result<AuthUser, ApiRe
     if is_active != 1 {
         return Err(error_response(401, "Unauthenticated."));
     }
-    let permissions = load_user_permissions(conn, id).map_err(|_| error_response(500, "Database error."))?;
+    let permissions =
+        load_user_permissions(conn, id).map_err(|_| error_response(500, "Database error."))?;
     Ok(AuthUser {
         id,
         name,
@@ -342,11 +377,17 @@ fn login(conn: &mut Connection, body: &[u8], remote_ip: &str, user_agent: &str) 
         errors.insert("email".into(), json!(["The email field is required."]));
     }
     if password.is_empty() {
-        errors.insert("password".into(), json!(["The password field is required."]));
+        errors.insert(
+            "password".into(),
+            json!(["The password field is required."]),
+        );
     }
     if let Some(device) = str_field(&data, "device_name") {
         if device.len() > 100 {
-            errors.insert("device_name".into(), json!(["The device name may not be greater than 100 characters."]));
+            errors.insert(
+                "device_name".into(),
+                json!(["The device name may not be greater than 100 characters."]),
+            );
         }
     }
     if !errors.is_empty() {
@@ -410,7 +451,9 @@ fn login(conn: &mut Connection, body: &[u8], remote_ip: &str, user_agent: &str) 
         Err(e) => return error_response(500, &e),
     };
     let name: String = conn
-        .query_row("SELECT name FROM users WHERE id = ?1", [user_id], |r| r.get(0))
+        .query_row("SELECT name FROM users WHERE id = ?1", [user_id], |r| {
+            r.get(0)
+        })
         .unwrap_or_default();
     let user = AuthUser {
         id: user_id,
@@ -475,7 +518,10 @@ fn users_permissions(conn: &Connection, auth: Option<&str>) -> ApiResponse {
             }))
         })
         .map_err(|e| e.to_string())
-        .and_then(|iter| iter.collect::<Result<Vec<Value>, _>>().map_err(|e| e.to_string()));
+        .and_then(|iter| {
+            iter.collect::<Result<Vec<Value>, _>>()
+                .map_err(|e| e.to_string())
+        });
     match rows {
         Ok(data) => json_response(200, json!({ "data": data })),
         Err(e) => error_response(500, &e),
@@ -483,7 +529,13 @@ fn users_permissions(conn: &Connection, auth: Option<&str>) -> ApiResponse {
 }
 
 fn content_type_for(path: &Path) -> &'static str {
-    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
@@ -579,7 +631,16 @@ pub fn dispatch(
         ("POST", "/logout") => logout(&mut conn, auth),
         ("GET", "/me") => me(&conn, auth),
         ("GET", "/users/permissions") => users_permissions(&conn, auth),
-        _ => catalog::handle(&state.media_dir, &mut conn, &method, relative, &query, content_type, auth, body),
+        _ => catalog::handle(
+            &state.media_dir,
+            &mut conn,
+            &method,
+            relative,
+            &query,
+            content_type,
+            auth,
+            body,
+        ),
     }
 }
 
@@ -600,19 +661,36 @@ fn allowed_origin(request: &tiny_http::Request) -> Option<String> {
 }
 
 fn to_tiny_response(resp: ApiResponse, request: &tiny_http::Request) -> Response<Cursor<Vec<u8>>> {
-    let content_type = Header::from_bytes(&b"Content-Type"[..], resp.content_type.as_bytes()).unwrap();
+    let content_type =
+        Header::from_bytes(&b"Content-Type"[..], resp.content_type.as_bytes()).unwrap();
     let mut response = Response::from_data(resp.body)
         .with_status_code(StatusCode(resp.status))
         .with_header(content_type);
     if let Some(origin) = allowed_origin(request) {
         response = response
-            .with_header(Header::from_bytes(&b"Access-Control-Allow-Origin"[..], origin.as_bytes()).unwrap())
+            .with_header(
+                Header::from_bytes(&b"Access-Control-Allow-Origin"[..], origin.as_bytes()).unwrap(),
+            )
             .with_header(Header::from_bytes(&b"Vary"[..], &b"Origin"[..]).unwrap());
         if request.method().as_str() == "OPTIONS" {
             response = response
-                .with_header(Header::from_bytes(&b"Access-Control-Allow-Methods"[..], &b"GET, POST, PUT, PATCH, DELETE, OPTIONS"[..]).unwrap())
-                .with_header(Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"authorization, content-type, accept"[..]).unwrap())
-                .with_header(Header::from_bytes(&b"Access-Control-Max-Age"[..], &b"600"[..]).unwrap());
+                .with_header(
+                    Header::from_bytes(
+                        &b"Access-Control-Allow-Methods"[..],
+                        &b"GET, POST, PUT, PATCH, DELETE, OPTIONS"[..],
+                    )
+                    .unwrap(),
+                )
+                .with_header(
+                    Header::from_bytes(
+                        &b"Access-Control-Allow-Headers"[..],
+                        &b"authorization, content-type, accept"[..],
+                    )
+                    .unwrap(),
+                )
+                .with_header(
+                    Header::from_bytes(&b"Access-Control-Max-Age"[..], &b"600"[..]).unwrap(),
+                );
         }
     }
     response
@@ -631,7 +709,10 @@ fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     let mut offset = 0;
     while offset < len {
-        let read = request.as_reader().read(&mut buf[offset..]).map_err(|e| e.to_string())?;
+        let read = request
+            .as_reader()
+            .read(&mut buf[offset..])
+            .map_err(|e| e.to_string())?;
         if read == 0 {
             break;
         }
@@ -674,7 +755,10 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
                 .find(|h| h.field.equiv("Content-Type"))
                 .map(|h| h.value.as_str().to_string())
                 .unwrap_or_default();
-            let remote_ip = request.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+            let remote_ip = request
+                .remote_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_default();
             let user_agent = request
                 .headers()
                 .iter()
@@ -713,12 +797,21 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
             let log_path = url.split('?').next().unwrap_or(&url).to_string();
             let status = response.status;
             let error = if status >= 400 {
-                let text: String = String::from_utf8_lossy(&response.body).chars().take(400).collect();
+                let text: String = String::from_utf8_lossy(&response.body)
+                    .chars()
+                    .take(400)
+                    .collect();
                 Some(text)
             } else {
                 None
             };
-            diagnostics::log_api(&method, &log_path, status, started.elapsed().as_millis(), error.as_deref());
+            diagnostics::log_api(
+                &method,
+                &log_path,
+                status,
+                started.elapsed().as_millis(),
+                error.as_deref(),
+            );
             let response_to_send = to_tiny_response(response, &request);
             let _ = request.respond(response_to_send);
         }
@@ -789,7 +882,10 @@ mod tests {
     impl TestApp {
         fn new() -> Self {
             let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let dir = std::env::temp_dir().join(format!("mini-mart-pos-api-{}-{}", nanos, unique));
             let _ = fs::remove_dir_all(&dir);
             let db_path = dir.join("mini-mart-pos.sqlite");
@@ -821,7 +917,12 @@ mod tests {
         }
 
         fn login(&self, email: &str, password: &str) -> ApiResponse {
-            self.call("POST", "/api/v1/login", None, json!({ "email": email, "password": password }))
+            self.call(
+                "POST",
+                "/api/v1/login",
+                None,
+                json!({ "email": email, "password": password }),
+            )
         }
     }
 
@@ -871,7 +972,10 @@ mod tests {
         let app = TestApp::new();
         let bad_password = app.login("admin@gmail.com", "wrong");
         assert_eq!(bad_password.status, 422);
-        assert_eq!(response_json(&bad_password)["errors"]["email"][0], "Invalid credentials.");
+        assert_eq!(
+            response_json(&bad_password)["errors"]["email"][0],
+            "Invalid credentials."
+        );
 
         let missing = app.call("POST", "/api/v1/login", None, json!({}));
         assert_eq!(missing.status, 422);
@@ -879,12 +983,18 @@ mod tests {
 
         {
             let conn = app.state.conn.lock().unwrap();
-            conn.execute("UPDATE users SET is_active = 0 WHERE email = 'admin@gmail.com'", [])
-                .unwrap();
+            conn.execute(
+                "UPDATE users SET is_active = 0 WHERE email = 'admin@gmail.com'",
+                [],
+            )
+            .unwrap();
         }
         let disabled = app.login("admin@gmail.com", "asdffdsa");
         assert_eq!(disabled.status, 422);
-        assert_eq!(response_json(&disabled)["errors"]["email"][0], "Account is disabled.");
+        assert_eq!(
+            response_json(&disabled)["errors"]["email"][0],
+            "Account is disabled."
+        );
     }
 
     #[test]
@@ -948,7 +1058,10 @@ mod tests {
         use std::net::{SocketAddr, UdpSocket};
 
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("mini-mart-pos-loopback-{}-{}", nanos, unique));
         let _ = fs::remove_dir_all(&dir);
         let db_path = dir.join("mini-mart-pos.sqlite");
@@ -962,8 +1075,12 @@ mod tests {
 
         let request = |method: &str, path: &str, body: &str, auth: Option<&str>| -> (u16, String) {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let auth_header = auth.map(|a| format!("Authorization: Bearer {}\r\n", a)).unwrap_or_default();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let auth_header = auth
+                .map(|a| format!("Authorization: Bearer {}\r\n", a))
+                .unwrap_or_default();
             let req = format!(
                 "{} {} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
                 method, path, port, body.len(), auth_header, body
@@ -990,7 +1107,9 @@ mod tests {
 
         let preflight = |origin: &str| -> String {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let req = format!(
                 "OPTIONS /api/v1/login HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nOrigin: {}\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization,content-type\r\nConnection: close\r\n\r\n",
                 port, origin
@@ -1001,12 +1120,32 @@ mod tests {
             resp.to_ascii_lowercase()
         };
         let allowed = preflight("http://tauri.localhost");
-        assert!(allowed.starts_with("http/1.1 204") || allowed.starts_with("http/1.0 204"), "{}", allowed);
-        assert!(allowed.contains("access-control-allow-origin: http://tauri.localhost"), "{}", allowed);
-        assert!(allowed.contains("access-control-allow-headers:"), "{}", allowed);
-        assert!(allowed.contains("access-control-allow-methods:"), "{}", allowed);
+        assert!(
+            allowed.starts_with("http/1.1 204") || allowed.starts_with("http/1.0 204"),
+            "{}",
+            allowed
+        );
+        assert!(
+            allowed.contains("access-control-allow-origin: http://tauri.localhost"),
+            "{}",
+            allowed
+        );
+        assert!(
+            allowed.contains("access-control-allow-headers:"),
+            "{}",
+            allowed
+        );
+        assert!(
+            allowed.contains("access-control-allow-methods:"),
+            "{}",
+            allowed
+        );
         let denied = preflight("https://untrusted.example");
-        assert!(!denied.contains("access-control-allow-origin"), "{}", denied);
+        assert!(
+            !denied.contains("access-control-allow-origin"),
+            "{}",
+            denied
+        );
 
         #[cfg(not(target_os = "macos"))]
         if let Ok(local_ip) = UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
@@ -1023,10 +1162,20 @@ mod tests {
             }
         }
 
-        let (status, _) = request("POST", "/api/v1/categories", r#"{"name":"Backup Cat"}"#, Some(&token));
+        let (status, _) = request(
+            "POST",
+            "/api/v1/categories",
+            r#"{"name":"Backup Cat"}"#,
+            Some(&token),
+        );
         assert_eq!(status, 201);
         let backup = db::backup_db(&db_path, &backup_dir, "regression").unwrap();
-        let (status, _) = request("POST", "/api/v1/categories", r#"{"name":"After Backup"}"#, Some(&token));
+        let (status, _) = request(
+            "POST",
+            "/api/v1/categories",
+            r#"{"name":"After Backup"}"#,
+            Some(&token),
+        );
         assert_eq!(status, 201);
 
         restore_database(&db_path, media_dir.clone(), &backup_dir, &backup).unwrap();
@@ -1035,9 +1184,11 @@ mod tests {
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["data"].as_array().unwrap().len(), 5);
         assert!(!body.contains("After Backup"));
-        assert!(fs::read_dir(&backup_dir)
+        assert!(fs::read_dir(&backup_dir).unwrap().any(|e| e
             .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("before-restore")));
+            .file_name()
+            .to_string_lossy()
+            .starts_with("before-restore")));
         suspend().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }

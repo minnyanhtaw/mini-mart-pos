@@ -1,14 +1,28 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { Monitor, Moon, Sun } from 'lucide-react'
+import { Monitor, Moon, Printer, RefreshCw, Sun, Usb, Wifi, Bluetooth } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { api } from '@/lib/api'
 import { applyTheme, getTheme, type ThemeMode } from '@/lib/theme'
+import {
+  DEFAULT_PRINTER_CONFIG,
+  discoverPrinters,
+  getPrinterConfig,
+  isDesktopPrinting,
+  printReceiptJob,
+  savePrinterConfig,
+  testPrinterConnection,
+  type DiscoveredPrinter,
+  type PrinterConfig,
+  type PrinterConnectionType,
+} from '@/lib/printer'
+import { renderReceiptPngBase64 } from '@/lib/receipt'
 
 const themes: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: 'အလင်း', icon: Sun },
@@ -16,7 +30,17 @@ const themes: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
   { value: 'system', label: 'စနစ်အလိုက်', icon: Monitor },
 ]
 
+const connectionOptions: { value: PrinterConnectionType; label: string; icon: typeof Usb }[] = [
+  { value: 'usb', label: 'USB / Serial', icon: Usb },
+  { value: 'bluetooth', label: 'Bluetooth', icon: Bluetooth },
+  { value: 'network', label: 'Network / LAN', icon: Wifi },
+  { value: 'system', label: 'System Printer', icon: Printer },
+]
+
+type SettingsTab = 'general' | 'printer' | 'appearance'
+
 export function SettingsPage() {
+  const [tab, setTab] = useState<SettingsTab>('general')
   const [form, setForm] = useState({
     shop_name: '',
     currency: 'MMK',
@@ -28,6 +52,14 @@ export function SettingsPage() {
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>(() => getTheme())
+
+  const [printer, setPrinter] = useState<PrinterConfig>(DEFAULT_PRINTER_CONFIG)
+  const [printerSaving, setPrinterSaving] = useState(false)
+  const [discovering, setDiscovering] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [printingTest, setPrintingTest] = useState(false)
+  const [devices, setDevices] = useState<DiscoveredPrinter[]>([])
+  const [printerStatus, setPrinterStatus] = useState<string>('')
 
   useEffect(() => {
     api.get('/settings').then((r) => {
@@ -41,18 +73,128 @@ export function SettingsPage() {
         allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true,
       })
     }).catch(() => undefined)
+    void getPrinterConfig().then(setPrinter)
   }, [])
 
   const set = (k: string, v: string | boolean) => {
     setForm((f) => ({ ...f, [k]: v }))
     if (k === 'shop_name') setError(false)
   }
+  const setP = <K extends keyof PrinterConfig>(k: K, v: PrinterConfig[K]) => setPrinter((p) => ({ ...p, [k]: v }))
+
+  const filteredDevices = devices.filter((d) => {
+    if (printer.connectionType === 'system') return d.connectionType === 'system'
+    if (printer.connectionType === 'bluetooth') return d.connectionType === 'bluetooth'
+    if (printer.connectionType === 'usb') return d.connectionType === 'usb' || d.connectionType === 'bluetooth'
+    return d.connectionType === 'network' || d.connectionType === 'system'
+  })
+
+  const onDiscover = async () => {
+    setDiscovering(true)
+    try {
+      const found = await discoverPrinters()
+      setDevices(found)
+      if (found.length === 0) toast.info('No printers detected. You can still configure manually.')
+      else toast.success(`Found ${found.length} device(s)`)
+    } catch (err: any) {
+      toast.error(err?.message || 'Printer discovery failed')
+    } finally { setDiscovering(false) }
+  }
+
+  const onSavePrinter = async () => {
+    setPrinterSaving(true)
+    try {
+      const saved = await savePrinterConfig({ ...printer, receiptFooter: printer.receiptFooter || form.receipt_footer })
+      setPrinter(saved)
+      toast.success('Printer settings saved')
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save printer settings')
+    } finally { setPrinterSaving(false) }
+  }
+
+  const onTestConnection = async () => {
+    setTesting(true)
+    try {
+      const saved = await savePrinterConfig(printer)
+      setPrinter(saved)
+      const res = await testPrinterConnection()
+      setPrinterStatus(res.message)
+      if (res.connected) toast.success(res.message)
+      else toast.error(res.message)
+    } catch (err: any) {
+      const msg = err?.message || 'Connection test failed'
+      setPrinterStatus(msg)
+      toast.error(msg)
+    } finally { setTesting(false) }
+  }
+
+  const onTestPrint = async () => {
+    setPrintingTest(true)
+    try {
+      const saved = await savePrinterConfig(printer)
+      setPrinter(saved)
+      const now = new Date().toISOString()
+      const sample = {
+        shopName: form.shop_name || 'Mini Mart POS',
+        shopAddress: form.address,
+        shopPhone: form.phone,
+        receiptFooter: printer.receiptFooter || form.receipt_footer,
+        invoiceNo: 'TEST-PRINT',
+        createdAt: now,
+        cashierName: 'Test Cashier',
+        customerName: 'Walk-in Customer',
+        items: [
+          { name: 'Coffee Mix 3in1', unitName: 'pack', quantity: 2, unitPrice: 2500, lineTotal: 5000 },
+          { name: 'Myanmar Noodle / မြန်မာခေါက်ဆွဲ', unitName: 'pcs', quantity: 1, unitPrice: 800, lineTotal: 800 },
+        ],
+        subtotal: 5800,
+        discountAmount: 300,
+        grandTotal: 5500,
+        paidAmount: 6000,
+        dueAmount: 0,
+        changeAmount: 500,
+        payments: [{ method: 'cash', amount: 6000 }],
+        note: 'Sample receipt / နမူနာဘောက်ချာ',
+      }
+      const rasterBase64 = await renderReceiptPngBase64(sample, saved)
+      const result = await printReceiptJob({
+        rasterBase64,
+        cut: true,
+        feedLines: 3,
+        copies: saved.copies,
+        jobId: `test-${Date.now()}`,
+      })
+      setPrinterStatus(result.message)
+      if (result.ok) toast.success(result.message)
+      else toast.error(result.message)
+    } catch (err: any) {
+      const msg = err?.message || 'Test print failed'
+      setPrinterStatus(msg)
+      toast.error(msg)
+    } finally { setPrintingTest(false) }
+  }
+
+  const tabs: { id: SettingsTab; label: string }[] = [
+    { id: 'general', label: 'General' },
+    { id: 'printer', label: 'Printer' },
+    { id: 'appearance', label: 'Appearance' },
+  ]
 
   return (
     <div className="space-y-5">
       <PageBreadcrumb items={[{ label: 'ပင်မစာမျက်နှာ', to: '/' }, { label: 'ဆက်တင်များ' }]} />
-      <PageHeader title="ဆက်တင်များ" description="ဆိုင်အချက်အလက်နှင့် စနစ်ဆက်တင်" />
-      <Card className="max-w-3xl">
+      <PageHeader title="ဆက်တင်များ" description="ဆိုင်အချက်အလက်၊ ပရင်တာနှင့် စနစ်ဆက်တင်" />
+
+      <div className="flex flex-wrap gap-2">
+        {tabs.map((t) => (
+          <Button key={t.id} type="button" variant={tab === t.id ? 'default' : 'outline'} onClick={() => setTab(t.id)}>
+            {t.label}
+          </Button>
+        ))}
+      </div>
+
+      {tab === 'general' && (
+      <Card className="max-w-4xl">
         <CardHeader><CardTitle>ဆိုင်အချက်အလက်</CardTitle></CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={(e) => {
@@ -91,7 +233,170 @@ export function SettingsPage() {
           </form>
         </CardContent>
       </Card>
-      <Card className="max-w-3xl">
+      )}
+
+      {tab === 'printer' && (
+      <Card className="max-w-4xl">
+        <CardHeader>
+          <CardTitle>Printer / Receipt Printing</CardTitle>
+          <CardDescription>
+            Configure ESC/POS receipt printing for desktop. {isDesktopPrinting() ? 'Desktop native printing is available.' : 'Web mode: settings are saved locally; native ESC/POS printing requires the desktop app.'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {connectionOptions.map(({ value, label, icon: Icon }) => (
+              <button key={value} type="button" onClick={() => setP('connectionType', value)}
+                className={`flex items-center gap-2 rounded-md border p-3 text-left text-sm ${printer.connectionType === value ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'}`}>
+                <Icon className="size-4" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => void onDiscover()} disabled={discovering || !isDesktopPrinting()}>
+              <RefreshCw className={`mr-2 size-4 ${discovering ? 'animate-spin' : ''}`} />
+              {discovering ? 'Discovering...' : 'Discover Printers'}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void onTestConnection()} disabled={testing}>
+              {testing ? 'Testing...' : 'Test Connection'}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void onTestPrint()} disabled={printingTest}>
+              <Printer className="mr-2 size-4" />{printingTest ? 'Printing...' : 'Test Print'}
+            </Button>
+            <Button type="button" onClick={() => void onSavePrinter()} disabled={printerSaving}>
+              {printerSaving ? 'Saving...' : 'Save Printer Settings'}
+            </Button>
+          </div>
+
+          {printerStatus && (
+            <div className="rounded-md border bg-muted/30 p-3 text-sm">
+              <p className="font-medium">Last printer status</p>
+              <p className="mt-1 text-muted-foreground break-words">{printerStatus}</p>
+            </div>
+          )}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-2">
+              <Label>Discovered device / printer</Label>
+              <SearchableSelect
+                value={printer.printerIdentifier || printer.defaultPrinterName}
+                placeholder={isDesktopPrinting() ? 'Select discovered printer/device' : 'Desktop app required for discovery'}
+                onChange={(v) => {
+                  const found = devices.find((d) => d.identifier === v || d.name === v)
+                  if (found) {
+                    setP('printerIdentifier', found.identifier)
+                    setP('defaultPrinterName', found.name)
+                    if (found.connectionType === 'bluetooth' || found.connectionType === 'usb' || found.connectionType === 'system' || found.connectionType === 'network') {
+                      setP('connectionType', found.connectionType as PrinterConnectionType)
+                    }
+                    if (found.identifier.startsWith('/dev/') || /^COM\d+/i.test(found.identifier)) {
+                      setP('comPort', found.identifier)
+                    }
+                  } else {
+                    setP('printerIdentifier', v)
+                  }
+                }}
+                options={[
+                  { value: '', label: 'Manual / none', match: '' },
+                  ...filteredDevices.map((d) => ({ value: d.identifier || d.name, label: `${d.name} (${d.connectionType})`, match: `${d.name} ${d.identifier} ${d.details}` })),
+                ]}
+              />
+              {filteredDevices.length > 0 && <p className="text-xs text-muted-foreground">{filteredDevices.length} device(s) shown for selected connection type.</p>}
+            </div>
+            <div className="space-y-2">
+              <Label>Default printer name</Label>
+              <Input value={printer.defaultPrinterName} onChange={(e) => setP('defaultPrinterName', e.target.value)} placeholder="Printer display name" />
+            </div>
+
+            {(printer.connectionType === 'bluetooth' || printer.connectionType === 'usb') && (
+              <div className="space-y-2">
+                <Label>COM / Serial port (Windows SPP or device path)</Label>
+                <Input value={printer.comPort} onChange={(e) => setP('comPort', e.target.value)} placeholder="e.g. COM5 or /dev/cu.XT4131A-14D5" />
+                <p className="text-xs text-muted-foreground">For Bluetooth ESC/POS printers, use the printer's SPP/virtual COM port when available. Do not assume macOS pairing means printing works.</p>
+              </div>
+            )}
+
+            {printer.connectionType === 'bluetooth' && (
+              <>
+                <div className="space-y-2">
+                  <Label>Bluetooth device address / ID</Label>
+                  <Input value={printer.bluetoothAddress} onChange={(e) => setP('bluetoothAddress', e.target.value)} placeholder="00:12:5B:01:14:D5 or device id" />
+                </div>
+                <div className="space-y-2">
+                  <Label>Bluetooth device ID (optional)</Label>
+                  <Input value={printer.bluetoothDeviceId} onChange={(e) => setP('bluetoothDeviceId', e.target.value)} placeholder="Platform-specific device id" />
+                </div>
+              </>
+            )}
+
+            {printer.connectionType === 'network' && (
+              <>
+                <div className="space-y-2">
+                  <Label>Printer IP / Host</Label>
+                  <Input value={printer.networkHost} onChange={(e) => setP('networkHost', e.target.value)} placeholder="192.168.1.50" />
+                </div>
+                <div className="space-y-2">
+                  <Label>Port</Label>
+                  <Input type="number" min={1} max={65535} value={String(printer.networkPort)} onChange={(e) => setP('networkPort', Number(e.target.value) || 9100)} />
+                </div>
+              </>
+            )}
+
+            <div className="space-y-2">
+              <Label>Paper width</Label>
+              <SearchableSelect value={String(printer.paperWidthMm)} onChange={(v) => setP('paperWidthMm', (Number(v) === 58 ? 58 : 80))} options={[{ value: '58', label: '58mm' }, { value: '80', label: '80mm' }]} />
+            </div>
+            <div className="space-y-2">
+              <Label>Copies</Label>
+              <Input type="number" min={1} max={5} value={String(printer.copies)} onChange={(e) => setP('copies', Math.min(5, Math.max(1, Number(e.target.value) || 1)))} />
+            </div>
+            <div className="space-y-2">
+              <Label>Print density (1-15)</Label>
+              <Input type="number" min={1} max={15} value={String(printer.printDensity)} onChange={(e) => setP('printDensity', Math.min(15, Math.max(1, Number(e.target.value) || 8)))} />
+            </div>
+            <div className="space-y-2">
+              <Label>Code page / encoding note</Label>
+              <Input value={printer.codePage} onChange={(e) => setP('codePage', e.target.value)} placeholder="CP437 / UTF-8" />
+              <p className="text-xs text-muted-foreground">Burmese receipts use raster image rendering for compatibility.</p>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ['autoPrintAfterSale', 'Automatic print after successful sale'],
+              ['showStoreInfo', 'Show store info'],
+              ['showCashier', 'Show cashier'],
+              ['showCustomer', 'Show customer'],
+              ['printLogo', 'Print logo (when supported)'],
+              ['showBarcode', 'Show barcode (when supported)'],
+              ['showQr', 'Show QR (when supported)'],
+            ].map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={Boolean(printer[key as keyof PrinterConfig])} onChange={(e) => setP(key as keyof PrinterConfig, e.target.checked as never)} />
+                {label}
+              </label>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <Label>Receipt footer override</Label>
+            <Input value={printer.receiptFooter} onChange={(e) => setP('receiptFooter', e.target.value)} placeholder="Leave empty to use shop receipt footer" />
+          </div>
+
+          <div className="rounded-md border border-amber-300/60 bg-amber-50/50 p-3 text-xs text-amber-900 dark:text-amber-200">
+            <p className="font-medium">Bluetooth note for APRINTER / ESC-POS devices</p>
+            <p className="mt-1">Windows: pair the printer and use its Bluetooth SPP COM port. macOS: pairing or /dev/cu.* visibility does not guarantee a working RFCOMM print channel; if test print fails, use USB/LAN or a system printer driver.</p>
+          </div>
+
+          {printer.lastError && <p className="text-xs text-destructive">Last saved error: {printer.lastError}</p>}
+        </CardContent>
+      </Card>
+      )}
+
+      {tab === 'appearance' && (
+      <Card className="max-w-4xl">
         <CardHeader><CardTitle>အသွင်အပြင် (Theme)</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">စိတ်ကြိုက် အလင်း/အမည်း အသွင်အပြင် ရွေးချယ်ပါ</p>
@@ -110,6 +415,7 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+      )}
     </div>
   )
 }
