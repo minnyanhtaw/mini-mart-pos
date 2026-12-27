@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\Category;
 use Illuminate\Database\Seeder;
 
 class DatabaseSeeder extends Seeder
@@ -11,7 +12,13 @@ class DatabaseSeeder extends Seeder
         $this->call([
             PermissionSeeder::class,
             AdminUserSeeder::class,
-            DemoDataSeeder::class,
         ]);
+
+        foreach ([
+            'foods' => 'စားသောက်ကုန်',
+            'beverages' => 'အချိုရည်',
+        ] as $slug => $name) {
+            Category::query()->updateOrCreate(['slug' => $slug], ['name' => $name, 'is_active' => true]);
+        }
     }
 }
