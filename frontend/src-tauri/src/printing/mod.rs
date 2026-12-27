@@ -104,7 +104,7 @@ impl PrinterConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct PrintJob {
     pub raster_base64: Option<String>,
     pub text_lines: Option<Vec<String>>,
@@ -113,6 +113,20 @@ pub struct PrintJob {
     pub open_cash_drawer: bool,
     pub copies: Option<u8>,
     pub job_id: Option<String>,
+}
+
+impl Default for PrintJob {
+    fn default() -> Self {
+        Self {
+            raster_base64: None,
+            text_lines: None,
+            cut: false,
+            feed_lines: 0,
+            open_cash_drawer: false,
+            copies: None,
+            job_id: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

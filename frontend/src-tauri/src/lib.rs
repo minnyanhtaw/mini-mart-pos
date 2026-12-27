@@ -666,6 +666,17 @@ mod tests {
     }
 
     #[test]
+    fn print_job_deserializes_with_optional_fields_omitted() {
+        let job: printing::PrintJob = serde_json::from_str(r#"{"rasterBase64":"AAAA"}"#).unwrap();
+        assert_eq!(job.raster_base64.as_deref(), Some("AAAA"));
+        assert!(!job.cut);
+        assert_eq!(job.feed_lines, 0);
+        assert!(!job.open_cash_drawer);
+        assert!(job.copies.is_none());
+        assert!(job.job_id.is_none());
+    }
+
+    #[test]
     fn escpos_png_conversion_produces_gs_v0_raster() {
         let png =
             image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 2, image::Luma([0u8])));

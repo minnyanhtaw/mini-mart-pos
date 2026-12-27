@@ -444,56 +444,6 @@ export function SettingsPage() {
             </div>
           )}
 
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label>Paired Bluetooth devices &amp; discovered printers</Label>
-              {devices.length > 0 && (
-                <span className="text-xs text-muted-foreground">
-                  Windows bonded: {bondedBluetoothCount} · Received: {devices.length} · After filtering: {devices.length} · Rendered: {devices.length}
-                </span>
-              )}
-            </div>
-            {windowsBluetoothError && (
-              <div className="rounded-md border border-amber-300/60 bg-amber-50/50 p-2 text-xs text-amber-900 dark:text-amber-200">
-                Bluetooth enumeration warning: {windowsBluetoothError}
-              </div>
-            )}
-            {devices.length === 0 ? (
-              <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-                {discovering ? 'Discovering paired devices...' : 'No paired Bluetooth devices or printers returned. Pair your printer in OS Bluetooth settings, then click Refresh.'}
-              </div>
-            ) : (
-              <div className="divide-y rounded-md border">
-                {devices.map((d, index) => {
-                  const compatible = isLikelyPrinterDevice(d)
-                  const address = d.address || d.identifier
-                  const selected = printer.printerIdentifier === d.identifier || printer.bluetoothAddress === address
-                  return (
-                    <div key={`${d.connectionType}-${d.identifier || d.name}-${index}`} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-medium break-all">{d.name}</span>
-                          {compatible ? (
-                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">Likely printer</span>
-                          ) : (
-                            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">Other paired device</span>
-                          )}
-                          {selected && <span className="rounded bg-primary/15 px-1.5 py-0.5 text-xs text-primary">Selected</span>}
-                        </div>
-                        <div className="text-xs text-muted-foreground break-all">
-                          {address} · {d.connectionType} · {d.status === 'connected' ? 'Connected' : d.bonded || d.status === 'bonded' || d.status === 'paired' ? 'Paired' : d.status}
-                        </div>
-                      </div>
-                      <Button type="button" size="sm" variant={selected ? 'default' : 'outline'} onClick={() => selectDevice(d)}>
-                        Select
-                      </Button>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <Label>Discovered device / printer</Label>
@@ -507,9 +457,24 @@ export function SettingsPage() {
                 }}
                 options={[
                   { value: '', label: 'Manual / none', match: '' },
-                  ...devices.map((d) => ({ value: d.identifier || d.name, label: `${d.name} (${d.connectionType})`, match: `${d.name} ${d.identifier} ${d.details}` })),
+                  ...devices.map((d) => ({
+                    value: d.identifier || d.name,
+                    label: `${d.name} (${d.connectionType}${isLikelyPrinterDevice(d) ? ', likely printer' : ''})`,
+                    match: `${d.name} ${d.address || d.identifier} ${d.details}`,
+                  })),
                 ]}
               />
+              {devices.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Windows bonded: {bondedBluetoothCount} · Received: {devices.length} · After filtering: {devices.length} · Rendered: {devices.length}
+                </p>
+              )}
+              {windowsBluetoothError && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">Bluetooth enumeration warning: {windowsBluetoothError}</p>
+              )}
+              {devices.length === 0 && !discovering && isNativePrinting() && (
+                <p className="text-xs text-muted-foreground">No paired Bluetooth devices or printers returned. Pair your printer in OS Bluetooth settings, then click Refresh.</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label>Default printer name</Label>
