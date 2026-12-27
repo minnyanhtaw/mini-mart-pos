@@ -9,6 +9,10 @@ on:
         description: 'Tag to release (e.g. v1.0.0)'
         required: false
         default: ''
+      dry_run:
+        description: 'Dry run (build and validate artifacts without publishing)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -264,7 +268,22 @@ jobs:
           echo "TAG=$TAG" >> $GITHUB_ENV
           echo "Release tag: $TAG"
 
+      - name: Dry run summary
+        if: ${{ github.event.inputs.dry_run == 'true' }}
+        shell: bash
+        run: |
+          echo "=== DRY RUN COMPLETE ==="
+          echo "All artifacts validated. No release was published."
+          echo "Artifacts ready:"
+          ls -la release-artifacts/windows/
+          ls -la release-artifacts/android/
+          echo "SHA256SUMS.txt:"
+          cat SHA256SUMS.txt
+          echo ""
+          echo "To publish, re-run with dry_run=false or push a v* tag."
+
       - name: Create or update GitHub Release
+        if: ${{ github.event.inputs.dry_run != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
