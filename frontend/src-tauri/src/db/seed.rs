@@ -173,7 +173,7 @@ fn sku_from_barcode(barcode: &str) -> String {
 fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String> {
     for (name, slug, group) in PERMISSIONS {
         tx.execute(
-            "INSERT INTO permissions (name, slug, \"group\") VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO permissions (name, slug, \"group\") VALUES (?1, ?2, ?3)",
             params![name, slug, group],
         )
         .map_err(|e| e.to_string())?;
@@ -182,11 +182,13 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
     let password_hash =
         bcrypt::hash("asdffdsa", bcrypt::DEFAULT_COST).map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO users (name, email, password, is_active) VALUES (?1, ?2, ?3, 1)",
+        "INSERT OR IGNORE INTO users (name, email, password, is_active) VALUES (?1, ?2, ?3, 1)",
         params!["Admin", "admin@gmail.com", password_hash],
     )
     .map_err(|e| e.to_string())?;
-    let admin_id = tx.last_insert_rowid();
+    let admin_id: i64 = tx
+        .query_row("SELECT id FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
 
     tx.execute(
         "INSERT INTO permission_user (permission_id, user_id) SELECT id, ?1 FROM permissions",

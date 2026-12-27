@@ -21,9 +21,10 @@ class PermissionSeeder extends Seeder
         ];
 
         foreach ($permissions as $permission) {
-            Permission::query()->updateOrCreate(['slug' => $permission['slug']], $permission);
+            Permission::query()->firstOrCreate(
+                ['slug' => $permission['slug']],
+                $permission
+            );
         }
-
-        Permission::query()->whereNotIn('slug', array_column($permissions, 'slug'))->delete();
     }
 }
