@@ -25,3 +25,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 serialport = "4"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Devices_Bluetooth",
+  "Win32_Foundation",
+  "Win32_Graphics_Printing",
+  "Win32_System_Threading",
+] }

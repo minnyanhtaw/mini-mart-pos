@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Archive, Database, Download, HardDrive, Monitor, Moon, Printer, RefreshCw, ShieldAlert, Sun, Upload, Usb, Wifi, Bluetooth } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -17,10 +17,11 @@ import {
   androidPrinterStatus,
   androidTestPrintAscii,
   DEFAULT_PRINTER_CONFIG,
-  discoverPrinters,
+  discoverPrintersDetailed,
   getPrinterConfig,
   isAndroidPrinting,
   isDesktopPrinting,
+  isLikelyPrinterDevice,
   isNativePrinting,
   printReceiptJob,
   printerErrorMessage,
@@ -80,11 +81,88 @@ export function SettingsPage() {
   const [printingTest, setPrintingTest] = useState(false)
   const [devices, setDevices] = useState<DiscoveredPrinter[]>([])
   const [discoveryError, setDiscoveryError] = useState<string>('')
+  const [bondedBluetoothCount, setBondedBluetoothCount] = useState(0)
+  const [windowsBluetoothError, setWindowsBluetoothError] = useState('')
+  const discoveringRef = useRef(false)
   const [androidConnected, setAndroidConnected] = useState(false)
   const [printerStatus, setPrinterStatus] = useState<string>('')
   const [backups, setBackups] = useState<BackupEntry[]>([])
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupStatus, setBackupStatus] = useState('')
+
+  const set = (k: string, v: string | boolean) => {
+    setForm((f) => ({ ...f, [k]: v }))
+    if (k === 'shop_name') setError(false)
+  }
+  const setP = <K extends keyof PrinterConfig>(k: K, v: PrinterConfig[K]) => setPrinter((p) => ({ ...p, [k]: v }))
+
+  const selectDevice = (d: DiscoveredPrinter) => {
+    const id = d.identifier || d.name
+    if (!id) return
+    setP('printerIdentifier', id)
+    setP('defaultPrinterName', d.name || id)
+    const mac = d.address || id
+    if (d.connectionType === 'bluetooth' && /^[0-9A-Fa-f:]{17}$/.test(mac)) setP('bluetoothAddress', mac)
+    if (['bluetooth', 'usb', 'system', 'network'].includes(d.connectionType)) {
+      setP('connectionType', d.connectionType as PrinterConnectionType)
+    }
+    if (id.startsWith('/dev/') || /^COM\d+/i.test(id)) setP('comPort', id)
+  }
+
+  const onDiscover = async () => {
+    if (discoveringRef.current) return
+    discoveringRef.current = true
+    setDiscovering(true)
+    setDiscoveryError('')
+    setWindowsBluetoothError('')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const report = await Promise.race([
+        discoverPrintersDetailed(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Printer discovery timed out after 20 seconds.')), 20000)
+        }),
+      ])
+      setDevices(report.devices)
+      setBondedBluetoothCount(report.bondedBluetoothCount)
+      setWindowsBluetoothError(report.windowsBluetoothError || '')
+      console.info('[printer-discovery]', {
+        totalBondedBluetooth: report.bondedBluetoothCount,
+        receivedByReact: report.devices.length,
+        afterFiltering: report.devices.length,
+        rendered: report.devices.length,
+        devices: report.devices.map((d) => ({
+          name: d.name,
+          address: d.address || d.identifier,
+          connectionType: d.connectionType,
+          compatible: isLikelyPrinterDevice(d),
+        })),
+      })
+      if (isAndroidPrinting() && report.devices.length === 1) {
+        const only = report.devices[0]
+        setPrinter((p) => (p.bluetoothAddress || p.printerIdentifier ? p : {
+          ...p,
+          connectionType: 'bluetooth',
+          printerIdentifier: only.identifier,
+          defaultPrinterName: only.name,
+          bluetoothAddress: only.identifier,
+        }))
+      }
+      if (report.devices.length === 0) {
+        const msg = 'No paired Bluetooth devices or printers found. Pair your printer in OS Bluetooth settings, then tap Refresh.'
+        setDiscoveryError(msg)
+        toast.info(msg)
+      } else toast.success(`Found ${report.devices.length} device(s) (${report.bondedBluetoothCount} paired Bluetooth)`)
+    } catch (err: unknown) {
+      const msg = printerErrorMessage(err)
+      setDiscoveryError(msg)
+      toast.error(msg)
+    } finally {
+      if (timer) clearTimeout(timer)
+      discoveringRef.current = false
+      setDiscovering(false)
+    }
+  }
 
   useEffect(() => {
     api.get('/settings').then((r) => {
@@ -107,47 +185,6 @@ export function SettingsPage() {
     })
     if (backupService.isNative()) void backupService.list().then(setBackups).catch(() => undefined)
   }, [])
-
-  const set = (k: string, v: string | boolean) => {
-    setForm((f) => ({ ...f, [k]: v }))
-    if (k === 'shop_name') setError(false)
-  }
-  const setP = <K extends keyof PrinterConfig>(k: K, v: PrinterConfig[K]) => setPrinter((p) => ({ ...p, [k]: v }))
-
-  const filteredDevices = devices.filter((d) => {
-    if (printer.connectionType === 'system') return d.connectionType === 'system'
-    if (printer.connectionType === 'bluetooth') return d.connectionType === 'bluetooth'
-    if (printer.connectionType === 'usb') return d.connectionType === 'usb' || d.connectionType === 'bluetooth'
-    return d.connectionType === 'network' || d.connectionType === 'system'
-  })
-
-  const onDiscover = async () => {
-    setDiscovering(true)
-    setDiscoveryError('')
-    try {
-      const found = await discoverPrinters()
-      setDevices(found)
-      if (isAndroidPrinting() && found.length === 1) {
-        const only = found[0]
-        setPrinter((p) => (p.bluetoothAddress || p.printerIdentifier ? p : {
-          ...p,
-          connectionType: 'bluetooth',
-          printerIdentifier: only.identifier,
-          defaultPrinterName: only.name,
-          bluetoothAddress: only.identifier,
-        }))
-      }
-      if (found.length === 0) {
-        const msg = 'No bonded Bluetooth devices found. Pair your printer in Android Bluetooth settings first.'
-        setDiscoveryError(msg)
-        toast.info(msg)
-      } else toast.success(`Found ${found.length} bonded device(s)`)
-    } catch (err: any) {
-      const msg = err?.message || 'Printer discovery failed'
-      setDiscoveryError(msg)
-      toast.error(msg)
-    } finally { setDiscovering(false) }
-  }
 
   const onConnectAndroid = async () => {
     const address = printer.bluetoothAddress.trim() || printer.printerIdentifier.trim()
@@ -407,6 +444,56 @@ export function SettingsPage() {
             </div>
           )}
 
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label>Paired Bluetooth devices &amp; discovered printers</Label>
+              {devices.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  Windows bonded: {bondedBluetoothCount} · Received: {devices.length} · After filtering: {devices.length} · Rendered: {devices.length}
+                </span>
+              )}
+            </div>
+            {windowsBluetoothError && (
+              <div className="rounded-md border border-amber-300/60 bg-amber-50/50 p-2 text-xs text-amber-900 dark:text-amber-200">
+                Bluetooth enumeration warning: {windowsBluetoothError}
+              </div>
+            )}
+            {devices.length === 0 ? (
+              <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+                {discovering ? 'Discovering paired devices...' : 'No paired Bluetooth devices or printers returned. Pair your printer in OS Bluetooth settings, then click Refresh.'}
+              </div>
+            ) : (
+              <div className="divide-y rounded-md border">
+                {devices.map((d, index) => {
+                  const compatible = isLikelyPrinterDevice(d)
+                  const address = d.address || d.identifier
+                  const selected = printer.printerIdentifier === d.identifier || printer.bluetoothAddress === address
+                  return (
+                    <div key={`${d.connectionType}-${d.identifier || d.name}-${index}`} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium break-all">{d.name}</span>
+                          {compatible ? (
+                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">Likely printer</span>
+                          ) : (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">Other paired device</span>
+                          )}
+                          {selected && <span className="rounded bg-primary/15 px-1.5 py-0.5 text-xs text-primary">Selected</span>}
+                        </div>
+                        <div className="text-xs text-muted-foreground break-all">
+                          {address} · {d.connectionType} · {d.status === 'connected' ? 'Connected' : d.bonded || d.status === 'bonded' || d.status === 'paired' ? 'Paired' : d.status}
+                        </div>
+                      </div>
+                      <Button type="button" size="sm" variant={selected ? 'default' : 'outline'} onClick={() => selectDevice(d)}>
+                        Select
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <Label>Discovered device / printer</Label>
@@ -415,26 +502,14 @@ export function SettingsPage() {
                 placeholder={isNativePrinting() ? 'Select discovered printer/device' : 'Installed app required for discovery'}
                 onChange={(v) => {
                   const found = devices.find((d) => d.identifier === v || d.name === v)
-                  if (found) {
-                    setP('printerIdentifier', found.identifier)
-                    setP('defaultPrinterName', found.name)
-                    if (found.connectionType === 'bluetooth' && /^[0-9A-Fa-f:]{17}$/.test(found.identifier)) setP('bluetoothAddress', found.identifier)
-                    if (found.connectionType === 'bluetooth' || found.connectionType === 'usb' || found.connectionType === 'system' || found.connectionType === 'network') {
-                      setP('connectionType', found.connectionType as PrinterConnectionType)
-                    }
-                    if (found.identifier.startsWith('/dev/') || /^COM\d+/i.test(found.identifier)) {
-                      setP('comPort', found.identifier)
-                    }
-                  } else {
-                    setP('printerIdentifier', v)
-                  }
+                  if (found) selectDevice(found)
+                  else setP('printerIdentifier', v)
                 }}
                 options={[
                   { value: '', label: 'Manual / none', match: '' },
-                  ...filteredDevices.map((d) => ({ value: d.identifier || d.name, label: `${d.name} (${d.connectionType})`, match: `${d.name} ${d.identifier} ${d.details}` })),
+                  ...devices.map((d) => ({ value: d.identifier || d.name, label: `${d.name} (${d.connectionType})`, match: `${d.name} ${d.identifier} ${d.details}` })),
                 ]}
               />
-              {filteredDevices.length > 0 && <p className="text-xs text-muted-foreground">{filteredDevices.length} device(s) shown for selected connection type.</p>}
             </div>
             <div className="space-y-2">
               <Label>Default printer name</Label>

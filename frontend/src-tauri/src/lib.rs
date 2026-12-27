@@ -263,6 +263,11 @@ fn printer_discover() -> Vec<printing::discovery::DiscoveredPrinter> {
 }
 
 #[tauri::command]
+fn printer_discover_report() -> printing::discovery::DiscoveryReport {
+    printing::discovery::discover_with_report()
+}
+
+#[tauri::command]
 fn printer_test_connection(state: State<AppState>) -> printing::PrinterStatus {
     printing::test_connection(&state.data_dir)
 }
@@ -608,6 +613,7 @@ pub fn run() {
             printer_get_config,
             printer_save_config,
             printer_discover,
+            printer_discover_report,
             printer_test_connection,
             printer_print_job,
             #[cfg(target_os = "android")]

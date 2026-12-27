@@ -34,6 +34,26 @@ export type DiscoveredPrinter = {
   connectionType: PrinterConnectionType | string
   status: string
   details: string
+  address?: string
+  bonded?: boolean
+  connected?: boolean
+  printerCompatible?: boolean
+  majorDeviceClass?: number
+}
+
+export type DiscoveryReport = {
+  devices: DiscoveredPrinter[]
+  bondedBluetoothCount: number
+  windowsBluetoothError?: string
+}
+
+const PRINTER_NAME_HINTS = ['printer', 'aprintr', 'xt4131', 'thermal', 'receipt', 'esc/pos', 'escpos', 'pos-', '58mm', '80mm', 'rpp0', 'epson', 'xprinter', 'gprinter']
+
+export function isLikelyPrinterDevice(d: DiscoveredPrinter): boolean {
+  if (typeof d.printerCompatible === 'boolean') return d.printerCompatible
+  if (d.connectionType === 'system') return true
+  const lower = `${d.name || ''} ${d.details || ''}`.toLowerCase()
+  return PRINTER_NAME_HINTS.some((needle) => lower.includes(needle))
 }
 
 export type PrinterStatus = {
@@ -222,7 +242,40 @@ async function encodeTextJob(job: PrintJob, config: PrinterConfig): Promise<stri
   return btoa(binary)
 }
 
-export async function discoverPrinters(): Promise<DiscoveredPrinter[]> {
+function normalizeDiscoveredList(raw: unknown): DiscoveredPrinter[] {
+  const list = Array.isArray(raw) ? raw : []
+  return list.map((entry) => {
+    const d = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>
+    const name = typeof d.name === 'string' && d.name.trim() ? d.name.trim() : ''
+    const identifier = typeof d.identifier === 'string' ? d.identifier.trim() : ''
+    const address = typeof d.address === 'string' && d.address.trim()
+      ? d.address.trim()
+      : /^[0-9A-Fa-f:]{17}$/.test(identifier)
+        ? identifier
+        : undefined
+    const fallback = address || identifier || name || 'Unnamed device'
+    const connectionType = typeof d.connectionType === 'string' && d.connectionType
+      ? d.connectionType
+      : 'system'
+    const device: DiscoveredPrinter = {
+      name: name || fallback,
+      identifier: identifier || fallback,
+      connectionType,
+      status: typeof d.status === 'string' && d.status ? d.status : 'available',
+      details: typeof d.details === 'string' ? d.details : '',
+    }
+    if (address) device.address = address
+    if (typeof d.bonded === 'boolean') device.bonded = d.bonded
+    else if (connectionType === 'bluetooth') device.bonded = true
+    if (typeof d.connected === 'boolean') device.connected = d.connected
+    if (typeof d.printerCompatible === 'boolean') device.printerCompatible = d.printerCompatible
+    else device.printerCompatible = isLikelyPrinterDevice({ ...device, printerCompatible: undefined })
+    if (typeof d.majorDeviceClass === 'number') device.majorDeviceClass = d.majorDeviceClass
+    return device
+  })
+}
+
+export async function discoverPrintersDetailed(): Promise<DiscoveryReport> {
   if (isAndroidPrinting()) {
     const perm = await androidRequestBluetoothPermissions()
     if (!perm.granted) {
@@ -239,17 +292,34 @@ export async function discoverPrinters(): Promise<DiscoveredPrinter[]> {
         ? JSON.parse(rawDevices)
         : []
     if (!Array.isArray(list)) throw new Error('Unexpected Bluetooth device list from Android plugin.')
-    if (list.length === 0) throw new Error(data.message || 'No paired Bluetooth devices found. Pair your printer in Android Settings > Bluetooth first, then tap Refresh.')
-    return list.map((d) => ({
+    const devices = normalizeDiscoveredList(list.map((d) => ({
       name: d.name || d.address,
       identifier: d.address,
       connectionType: 'bluetooth',
       status: 'bonded',
+      bonded: true,
       details: `${d.name || d.address} (${d.address}) · ${data.message || 'Paired in Android Bluetooth settings; Connect/Test Print verifies ESC/POS SPP.'}`,
-    }))
+    })))
+    return { devices, bondedBluetoothCount: devices.length }
   }
-  if (!isDesktopPrinting()) return []
-  return tauriInvoke<DiscoveredPrinter[]>('printer_discover')
+  if (!isDesktopPrinting()) return { devices: [], bondedBluetoothCount: 0 }
+  const raw = await tauriInvoke<DiscoveryReport | DiscoveredPrinter[]>('printer_discover_report')
+  const report = Array.isArray(raw)
+    ? { devices: raw, bondedBluetoothCount: 0, windowsBluetoothError: undefined }
+    : raw
+  const devices = normalizeDiscoveredList(report.devices)
+  const bondedBluetoothCount = typeof report.bondedBluetoothCount === 'number'
+    ? report.bondedBluetoothCount
+    : devices.filter((d) => d.connectionType === 'bluetooth').length
+  return {
+    devices,
+    bondedBluetoothCount,
+    windowsBluetoothError: report.windowsBluetoothError,
+  }
+}
+
+export async function discoverPrinters(): Promise<DiscoveredPrinter[]> {
+  return (await discoverPrintersDetailed()).devices
 }
 
 export async function testPrinterConnection(): Promise<PrinterStatus> {
