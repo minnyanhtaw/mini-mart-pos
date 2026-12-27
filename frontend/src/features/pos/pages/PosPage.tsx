@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Minus, Plus, ScanLine, Trash2 } from 'lucide-react'
+import { Camera, Minus, Plus, ScanLine, Trash2 } from 'lucide-react'
 import { api, productImageUrl } from '@/lib/api'
 import { useDebounce } from '@/hooks/useDebounce'
 import { getPrinterConfig, isDesktopPrinting, printReceiptJob } from '@/lib/printer'
@@ -16,6 +16,7 @@ import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { conversionForUnit, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
+import { BarcodeScannerDialog } from '../components/BarcodeScannerDialog'
 import { paymentMethods } from '@/features/sales/hooks/useSales'
 import type { Customer } from '@/features/customers/hooks/useCustomers'
 
@@ -54,6 +55,7 @@ export function PosPage() {
   const navigate = useNavigate()
   const searchRef = useRef<HTMLInputElement>(null)
   const [search, setSearch] = useState('')
+  const [scanOpen, setScanOpen] = useState(false)
   const debounced = useDebounce(search, 300)
   const [products, setProducts] = useState<Product[]>([])
   const [loadingProducts, setLoadingProducts] = useState(false)
@@ -166,6 +168,24 @@ export function PosPage() {
       return
     }
     setCart([...otherLines, { ...line, key: nextKey, option: nextOption, quantity: nextQty }])
+  }
+
+  const onBarcodeScan = async (code: string) => {
+    setSearch(code)
+    // lookup directly
+    let matched: Product | undefined
+    let matchedOption: UnitOption | undefined
+    try {
+      const { data } = await api.get(`/products-barcode/${encodeURIComponent(code)}`)
+      if (data?.id) { matched = data as Product; if (data.matched_unit) matchedOption = data.matched_unit as UnitOption }
+    } catch { matched = undefined }
+    if (!matched) {
+      const lower = code.toLowerCase()
+      const matches = products.filter((p) => [p.name, p.sku, p.barcode, ...(p.barcodes ?? []).map((b) => b.barcode)].some((v) => v?.toLowerCase() === lower))
+      if (matches.length === 1) { matched = matches[0]; const barcodeRow = matched.barcodes?.find((b) => b.barcode?.toLowerCase() === lower); matchedOption = unitOptions(matched).find((o) => o.unit_id === (barcodeRow?.unit_id ?? matched?.unit_id)) }
+    }
+    if (matched) { addToCart(matched, matchedOption); toast.success(`${matched.name}${matchedOption?.unit_name ? ` (${matchedOption.unit_name})` : ''} ထည့်ပြီး`); setSearch('') } else { toast.error('ဘားကုဒ်နှင့် ပစ္စည်း မတွေ့ရှိပါ') }
+    focusSearch()
   }
 
   const onBarcodeEnter = async () => {
@@ -333,6 +353,7 @@ export function PosPage() {
                 <ScanLine className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" />
                 <Input ref={searchRef} className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void onBarcodeEnter() } }} placeholder="ပစ္စည်းအမည် သို့မဟုတ် ဘားကုဒ်ရိုက်ထည့်ပါ..." />
               </div>
+              <Button type="button" variant="outline" onClick={() => setScanOpen(true)}><Camera className="mr-2 size-4" />Scan</Button>
             </div>
             {loadingProducts && <p className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</p>}
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -522,6 +543,7 @@ export function PosPage() {
           </form>
         </DialogContent>
       </Dialog>
+      <BarcodeScannerDialog open={scanOpen} onOpenChange={setScanOpen} onDetected={(code) => { void onBarcodeScan(code) }} />
     </div>
   )
 }

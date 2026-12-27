@@ -28,6 +28,16 @@ export function isDesktopShell(): boolean {
   return protocol === 'file:' || protocol === 'tauri:' || hostname === 'tauri.localhost'
 }
 
+export function isAndroid(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /android/i.test(navigator.userAgent)
+}
+
+export function isDesktopTauri(): boolean {
+  return isTauri() && !isAndroid()
+}
+
+
 export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const invoke = getInvoke()
   if (!invoke) throw new Error('Tauri runtime not available')

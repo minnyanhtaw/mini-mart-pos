@@ -1,4 +1,4 @@
-import { isTauri, tauriInvoke } from './tauri'
+import { isDesktopTauri, isTauri, tauriInvoke } from './tauri'
 
 export type PrinterConnectionType = 'usb' | 'bluetooth' | 'network' | 'system'
 
@@ -90,7 +90,11 @@ export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
 const STORAGE_KEY = 'mini-mart-printer-config'
 
 export function isDesktopPrinting(): boolean {
-  return isTauri()
+  return isDesktopTauri()
+}
+
+export function isMobileTauri(): boolean {
+  return isTauri() && !isDesktopTauri()
 }
 
 export async function getPrinterConfig(): Promise<PrinterConfig> {
