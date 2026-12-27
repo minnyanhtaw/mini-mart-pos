@@ -15,7 +15,7 @@ import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.Base64
+import android.util.Base64
 
 @InvokeArg
 internal class DecodeBarcodeArgs {
@@ -37,7 +37,7 @@ class ScannerPlugin(private val activity: Activity) : Plugin(activity) {
         io.launch {
             try {
                 val raw = args.imageBase64.substringAfter(',')
-                val bytes = Base64.getDecoder().decode(raw)
+                val bytes = Base64.decode(raw, Base64.NO_WRAP)
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     ?: throw IllegalArgumentException("Cannot decode image frame")
                 val width = bitmap.width

@@ -1,4 +1,4 @@
-import { isDesktopTauri, tauriInvoke } from './tauri'
+import { isTauri, tauriInvoke } from './tauri'
 
 export type BackupEntry = {
   name: string
@@ -9,18 +9,18 @@ export type BackupEntry = {
 
 export const backupService = {
   isNative(): boolean {
-    return isDesktopTauri()
+    return isTauri()
   },
   async list(): Promise<BackupEntry[]> {
-    if (!isDesktopTauri()) return []
+    if (!isTauri()) return []
     return tauriInvoke<BackupEntry[]>('backup_list')
   },
   async create(): Promise<string> {
-    if (!isDesktopTauri()) throw new Error('Native backups are available in the installed app.')
+    if (!isTauri()) throw new Error('Native backups are available in the installed app.')
     return tauriInvoke<string>('backup_database')
   },
   async restore(path: string): Promise<void> {
-    if (!isDesktopTauri()) throw new Error('Native restore is available in the installed app.')
+    if (!isTauri()) throw new Error('Native restore is available in the installed app.')
     await tauriInvoke<void>('restore_database', { backupPath: path })
   },
 }
