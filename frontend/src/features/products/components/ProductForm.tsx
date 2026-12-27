@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { Camera } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api, productImageUrl } from '@/lib/api'
 import { compressImage } from '@/lib/imageCompress'
+import { BarcodeScannerDialog } from '@/features/pos/components/BarcodeScannerDialog'
 import { stockBreakdown, type Product } from '../hooks/useProducts'
 type Values = any
 type UnitRow = { key: string; unit_id: string; conversion_factor: string; selling_price: string; wholesale_price: string; barcode: string }
@@ -59,6 +61,15 @@ function roundBaseCost(packCost: string, conversion: string): string {
 
 const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျပ်`
 
+function BarcodeInputField({ value, onChange, onScan, ariaLabel }: { value: string; onChange: (v: string) => void; onScan: () => void; ariaLabel: string }) {
+  return (
+    <div className="flex gap-2">
+      <Input value={value} aria-label={ariaLabel} onChange={(e) => onChange(e.target.value)} />
+      <Button type="button" variant="outline" size="icon" onClick={onScan} aria-label={`Scan ${ariaLabel}`} title="Scan barcode with camera"><Camera className="size-4" /></Button>
+    </div>
+  )
+}
+
 export function ProductForm({ initial, title, submitLabel, loading, onCancel, onSubmit }: { initial?: Partial<Product>; title: string; submitLabel: string; loading?: boolean; onCancel: () => void; onSubmit: (v: Values) => Promise<void> }) {
   const [categories, setCategories] = useState<{ id: number; name: string }[]>([])
   const [units, setUnits] = useState<{ id: number; name: string }[]>([])
@@ -85,6 +96,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const [conversionError, setConversionError] = useState(false)
   const [stockQtyError, setStockQtyError] = useState(false)
   const [errors, setErrors] = useState<Record<string, boolean>>({})
+  const [scanTarget, setScanTarget] = useState<string | null>(null)
 
   useEffect(() => {
     Promise.all([api.get('/categories', { params: { all: 1 } }), api.get('/units', { params: { all: 1 } })]).then(([c, u]) => {
@@ -122,17 +134,27 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const minStockUnitName = stockOptions.find((o) => o.value === minStockUnit)?.label ?? baseName
   const minStockBase = form.min_stock === '' ? 0 : Math.floor(Number(form.min_stock) * minStockConversion)
 
-  const set = (k: string, v: any) => {
+  const set = useCallback((k: string, v: any) => {
     setForm((f) => ({ ...f, [k]: v }))
     setErrors((p) => ({ ...p, [k]: false }))
-  }
+  }, [])
 
-  const updateRow = (rowKey: string, k: keyof UnitRow, v: string) => {
+  const updateRow = useCallback((rowKey: string, k: keyof UnitRow, v: string) => {
     setUnitRows((rows) => rows.map((r) => r.key === rowKey ? { ...r, [k]: v } : r))
     if (k === 'conversion_factor') {
       setConversionError(!Number.isInteger(Number(v)) || Number(v) < 1)
     }
-  }
+  }, [])
+
+  const onScanDetected = useCallback((code: string) => {
+    if (scanTarget === 'base') set('barcode', code)
+    else if (scanTarget) updateRow(scanTarget, 'barcode', code)
+    setScanTarget(null)
+  }, [scanTarget, set, updateRow])
+
+  const onScanOpenChange = useCallback((open: boolean) => {
+    if (!open) setScanTarget(null)
+  }, [])
 
   const changeBaseUnit = (v: string) => {
     set('unit_id', v)
@@ -237,7 +259,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-2"><Label>ဘားကုဒ်</Label><Input value={form.barcode} onChange={(e) => set('barcode', e.target.value)} /></div>
+            <div className="space-y-2"><Label>ဘားကုဒ်</Label><BarcodeInputField value={form.barcode} ariaLabel="ဘားကုဒ်" onChange={(v) => set('barcode', v)} onScan={() => setScanTarget('base')} /></div>
             <div className="space-y-2"><Label>ကုန်ပစ္စည်းကုဒ်</Label><Input value={initial?.sku ?? ''} readOnly disabled placeholder="အလိုအလျောက် ဖန်တီးပါမည်" /></div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -274,7 +296,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                     </div>
                     <div className="space-y-1"><Label>လက်လီဈေး (ယူနစ်)</Label><NumberInput min="0" placeholder="အခြေခံဈေး" value={row.selling_price} onValueChange={(v) => updateRow(row.key, 'selling_price', v)} /></div>
                     <div className="space-y-1"><Label>လက်ကားဈေး (ယူနစ်)</Label><NumberInput min="0" placeholder="မသတ်မှတ်ပါ" value={row.wholesale_price} onValueChange={(v) => updateRow(row.key, 'wholesale_price', v)} /></div>
-                    <div className="space-y-1"><Label>ဘားကုဒ် (ယူနစ်)</Label><Input value={row.barcode} onChange={(e) => updateRow(row.key, 'barcode', e.target.value)} /></div>
+                    <div className="space-y-1"><Label>ဘားကုဒ် (ယူနစ်)</Label><BarcodeInputField value={row.barcode} ariaLabel={`ဘားကုဒ် (ယူနစ် ${index + 1})`} onChange={(v) => updateRow(row.key, 'barcode', v)} onScan={() => setScanTarget(row.key)} /></div>
                     <Button type="button" variant="ghost" size="sm" onClick={() => setUnitRows((rows) => rows.filter((r) => r.key !== row.key))}>ဖယ်ရှား</Button>
                   </div>
                 )
@@ -344,6 +366,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             <Button type="submit" disabled={loading}>{loading ? 'သိမ်းနေသည်...' : submitLabel}</Button>
           </div>
         </form>
+        <BarcodeScannerDialog open={scanTarget !== null} onOpenChange={onScanOpenChange} onDetected={onScanDetected} />
       </CardContent>
     </Card>
   )
