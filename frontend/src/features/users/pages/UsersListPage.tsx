@@ -11,9 +11,11 @@ import { ListToolbar } from '@/components/common/ListToolbar'
 import { PaginationBar } from '@/components/common/PaginationBar'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useUsers, type UserItem } from '../hooks/useUsers'
+import { useTableRowKeyboard } from '@/hooks/useTableRowKeyboard'
 
 export function UsersListPage() {
   const { items, loading, search, setSearch, setPage, meta, load } = useUsers()
+  const onRowKeyDown = useTableRowKeyboard()
   const [target, setTarget] = useState<UserItem | null>(null)
 
   const onDelete = async () => {
@@ -34,10 +36,10 @@ export function UsersListPage() {
               <thead><tr className="border-b text-left text-muted-foreground">
                 <th className="py-2 pr-3">အမည်</th><th className="py-2 pr-3">အီးမေးလ်</th><th className="py-2 pr-3">ဖုန်းနံပါတ်</th><th className="py-2 pr-3">အခြေအနေ</th><th className="py-2 text-right">လုပ်ဆောင်ချက်</th>
               </tr></thead>
-              <tbody>
+              <tbody onKeyDown={onRowKeyDown}>
                 {loading && <tr><td className="py-8 text-center text-muted-foreground" colSpan={5}>ခဏစောင့်ပါ...</td></tr>}
                 {!loading && items.map((u) => (
-                  <tr key={u.id} className="border-b last:border-0 transition-colors hover:bg-muted/50">
+                  <tr key={u.id} tabIndex={0} data-row-index data-row-href={`/users/${u.id}/edit`} className="border-b last:border-0 outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
                     <td className="py-2 pr-3 font-medium">{u.name}</td>
                     <td className="py-2 pr-3">{u.email}</td>
                     <td className="py-2 pr-3">{u.phone || '-'}</td>

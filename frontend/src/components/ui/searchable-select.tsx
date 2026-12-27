@@ -43,7 +43,7 @@ export function SearchableSelect({
 
   const filtered = useMemo(() => {
     const q = searchEnabled ? query.trim().toLowerCase() : ''
-    return q ? options.filter((o) => o.label.toLowerCase().includes(q)) : options
+    return q ? options.filter((o) => o.label.toLowerCase().includes(q) || (o.match ?? '').toLowerCase().includes(q)) : options
   }, [options, query, searchEnabled])
 
   useEffect(() => {
@@ -70,6 +70,13 @@ export function SearchableSelect({
           data-autofocus={autoFocus ? 'true' : undefined}
           disabled={disabled}
           aria-invalid={invalid}
+          onKeyDown={(e) => {
+            if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+              e.preventDefault()
+              setActive(e.key === 'ArrowUp' ? Math.max(0, options.length - 1) : 0)
+              setOpen(true)
+            }
+          }}
           className={cn(
             'flex w-full items-center justify-between gap-2 rounded-md border bg-background px-3 text-start text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
             compact ? 'h-9' : 'h-10',
@@ -97,6 +104,7 @@ export function SearchableSelect({
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, filtered.length - 1)) }
                   else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)) }
+                  else if (e.key === 'Escape') { e.preventDefault(); setOpen(false) }
                   else if (e.key === 'Enter') { e.preventDefault(); if (filtered[active]) choose(filtered[active].value); else if (createOption) choose(createOption.value) }
                 }}
               />
@@ -106,6 +114,7 @@ export function SearchableSelect({
             if (searchEnabled) return
             if (e.key === 'ArrowDown') { e.preventDefault(); setActive((i) => Math.min(i + 1, filtered.length - 1)) }
             else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)) }
+            else if (e.key === 'Escape') { e.preventDefault(); setOpen(false) }
             else if (e.key === 'Enter') { e.preventDefault(); if (filtered[active]) choose(filtered[active].value) }
           }}>
             {filtered.map((o, i) => (

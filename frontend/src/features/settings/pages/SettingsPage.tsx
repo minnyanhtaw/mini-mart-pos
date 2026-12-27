@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Archive, Database, Download, HardDrive, Monitor, Moon, Printer, RefreshCw, ShieldAlert, Sun, Upload, Usb, Wifi, Bluetooth } from 'lucide-react'
+import { Archive, Database, Download, HardDrive, Keyboard, Monitor, Moon, Printer, RefreshCw, ShieldAlert, Sun, Upload, Usb, Wifi, Bluetooth } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -10,6 +10,8 @@ import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { api } from '@/lib/api'
 import { applyTheme, getTheme, type ThemeMode } from '@/lib/theme'
+import { useKeyboardSettings } from '@/hooks/useKeyboardSettings'
+import { DEFAULT_KEYBOARD_SETTINGS, type KeyboardSettings } from '@/lib/keyboard-settings'
 import {
   androidConnectPrinter,
   androidDisconnectPrinter,
@@ -58,7 +60,10 @@ const connectionOptions: { value: PrinterConnectionType; label: string; icon: ty
   { value: 'system', label: 'System Printer', icon: Printer },
 ]
 
-type SettingsTab = 'general' | 'printer' | 'appearance' | 'backup'
+const checkoutShortcutOptions: KeyboardSettings['checkoutShortcut'][] = ['F8', 'F7', 'F9']
+const printShortcutOptions: KeyboardSettings['printShortcut'][] = ['F9', 'F10', 'F11']
+
+type SettingsTab = 'general' | 'printer' | 'keyboard' | 'appearance' | 'backup'
 
 export function SettingsPage() {
   const [tab, setTab] = useState<SettingsTab>('general')
@@ -73,6 +78,7 @@ export function SettingsPage() {
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>(() => getTheme())
+  const [keyboard, setKeyboard] = useKeyboardSettings()
 
   const [printer, setPrinter] = useState<PrinterConfig>(DEFAULT_PRINTER_CONFIG)
   const [printerSaving, setPrinterSaving] = useState(false)
@@ -316,6 +322,7 @@ export function SettingsPage() {
   const tabs: { id: SettingsTab; label: string }[] = [
     { id: 'general', label: 'General' },
     { id: 'printer', label: 'Printer' },
+    { id: 'keyboard', label: 'Keyboard' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'backup', label: 'Backup / Restore' },
   ]
@@ -562,6 +569,45 @@ export function SettingsPage() {
           </div>
 
           {printer.lastError && <p className="text-xs text-destructive">Last saved error: {printer.lastError}</p>}
+        </CardContent>
+      </Card>
+      )}
+
+      {tab === 'keyboard' && (
+      <Card className="max-w-4xl">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><Keyboard className="size-4" />Keyboard &amp; Barcode Scanner</CardTitle>
+          <CardDescription>Configure POS shortcuts for keyboard-first checkout and receipt printing. Changes apply immediately without restart.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="space-y-3">
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keyboard.shortcutsEnabled} onChange={(e) => setKeyboard({ shortcutsEnabled: e.target.checked })} />Enable keyboard shortcuts</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keyboard.autoFocusBarcode} onChange={(e) => setKeyboard({ autoFocusBarcode: e.target.checked })} />Return focus to barcode input after checkout</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keyboard.confirmCheckoutWithCtrlEnter} onChange={(e) => setKeyboard({ confirmCheckoutWithCtrlEnter: e.target.checked })} />Complete sale with Ctrl + Enter (Enter never completes a sale)</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keyboard.scannerAutoSubmit} onChange={(e) => setKeyboard({ scannerAutoSubmit: e.target.checked })} />Auto-submit barcode scans without Enter</label>
+            <p className="text-xs text-muted-foreground">When on, completed scans are added to the cart automatically. When off, press Enter after every barcode scan.</p>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Checkout shortcut</Label>
+            <div className="flex flex-wrap gap-2">
+              {checkoutShortcutOptions.map((key) => (
+                <Button key={key} type="button" variant={keyboard.checkoutShortcut === key ? 'default' : 'outline'} aria-pressed={keyboard.checkoutShortcut === key} onClick={() => setKeyboard({ checkoutShortcut: key })}>{key}</Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label>Receipt print / reprint shortcut</Label>
+            <div className="flex flex-wrap gap-2">
+              {printShortcutOptions.map((key) => (
+                <Button key={key} type="button" variant={keyboard.printShortcut === key ? 'default' : 'outline'} aria-pressed={keyboard.printShortcut === key} onClick={() => setKeyboard({ printShortcut: key })}>{key}</Button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">F9 prints or reprints the receipt. If checkout also uses F9, the print shortcut moves to F10 to avoid conflict.</p>
+          </div>
+
+          <Button type="button" variant="outline" onClick={() => setKeyboard(DEFAULT_KEYBOARD_SETTINGS)}>Reset to defaults</Button>
         </CardContent>
       </Card>
       )}

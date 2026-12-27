@@ -34,10 +34,10 @@ class InventoryController extends Controller
             $q->where('category_id', $request->integer('category_id'));
         }
 
-        $sort = in_array($request->string('sort')->toString(), ['name', 'stock', 'selling_price'], true)
-            ? $request->string('sort')->toString() : 'name';
-        $dir = $request->string('dir')->toString() === 'desc' ? 'desc' : 'asc';
-        $q->orderBy($sort, $dir);
+        $sort = in_array($request->string('sort')->toString(), ['name', 'stock', 'selling_price', 'created_at'], true)
+            ? $request->string('sort')->toString() : 'created_at';
+        $dir = $request->string('dir')->toString() === 'asc' ? 'asc' : 'desc';
+        $q->orderBy($sort, $dir)->orderBy('id', $dir);
 
         return response()->json($q->paginate($request->integer('per_page', 10))->withQueryString());
     }

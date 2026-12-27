@@ -52,6 +52,15 @@ class SaleController extends Controller
         $dir = $request->string('dir')->toString() === 'asc' ? 'asc' : 'desc';
         $q->orderBy($sort, $dir);
 
+        if ($request->boolean('all')) {
+            $sales = $q->get();
+            foreach ($sales as $sale) {
+                $this->salePayload($sale);
+            }
+
+            return response()->json(['data' => $sales, 'total' => $sales->count()]);
+        }
+
         return response()->json($q->paginate($request->integer('per_page', 10))->withQueryString());
     }
 
@@ -156,7 +165,7 @@ class SaleController extends Controller
                 'customer_id' => $data['customer_id'] ?? null,
                 'user_id' => $request->user()->id,
                 'status' => 'completed',
-                'sale_type' => in_array($data['sale_type'] ?? 'retail', ['retail','wholesale'], true) ? ($data['sale_type'] ?? 'retail') : 'retail',
+                'sale_type' => in_array($data['sale_type'] ?? 'retail', ['retail', 'wholesale'], true) ? ($data['sale_type'] ?? 'retail') : 'retail',
                 'subtotal' => $subtotal,
                 'discount_amount' => $saleDiscount,
                 'grand_total' => $grandTotal,

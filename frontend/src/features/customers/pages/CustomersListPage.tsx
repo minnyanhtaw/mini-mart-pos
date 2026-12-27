@@ -13,11 +13,13 @@ import { PaginationBar } from '@/components/common/PaginationBar'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SortableHead } from '@/components/common/SortableHead'
 import { useCustomers, type Customer } from '../hooks/useCustomers'
+import { useTableRowKeyboard } from '@/hooks/useTableRowKeyboard'
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
 export function CustomersListPage() {
   const { items, loading, search, setSearch, sort, dir, toggleSort, setPage, meta, load, creditStatus, setCreditStatus } = useCustomers()
+  const onRowKeyDown = useTableRowKeyboard()
   const [target, setTarget] = useState<Customer | null>(null)
   const [repayTarget, setRepayTarget] = useState<Customer | null>(null)
 
@@ -50,10 +52,10 @@ export function CustomersListPage() {
                 <SortableHead label="အကြွေးကျန်ငွေ" column="outstanding_balance" sort={sort} dir={dir} onSort={toggleSort} />
                 <th className="py-2 text-right">လုပ်ဆောင်ချက်</th>
               </tr></thead>
-              <tbody>
+              <tbody onKeyDown={onRowKeyDown}>
                 {loading && <tr><td className="py-8 text-center text-muted-foreground" colSpan={3}>ခဏစောင့်ပါ...</td></tr>}
                 {!loading && items.map((c) => (
-                  <tr key={c.id} className="border-b last:border-0 transition-colors hover:bg-muted/50">
+                  <tr key={c.id} tabIndex={0} data-row-index data-row-href={`/customers/${c.id}/statement`} className="border-b last:border-0 outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
                     <td className="py-2 pr-3 font-medium">{c.name}</td>
                     <td className={`py-2 pr-3 ${Number(c.outstanding_balance) > 0 ? 'font-medium text-destructive' : ''}`}>{money(c.outstanding_balance)}</td>
                     <td className="py-2"><div className="flex justify-end gap-2">

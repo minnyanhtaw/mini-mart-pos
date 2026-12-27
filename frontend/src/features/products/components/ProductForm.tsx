@@ -186,7 +186,11 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
       <CardHeader><CardTitle>{title}</CardTitle></CardHeader>
       <CardContent>
         <form className="space-y-4" onKeyDown={(e) => {
-          if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.type !== 'submit') e.preventDefault()
+          if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+            && e.target instanceof HTMLInputElement && e.target.type !== 'submit') {
+            e.preventDefault()
+            e.currentTarget.requestSubmit()
+          }
         }} onSubmit={(e) => {
           e.preventDefault()
           const badConversion = unitRows.some((u) => u.unit_id && u.unit_id !== form.unit_id && (!String(u.conversion_factor).trim() || !Number.isInteger(Number(u.conversion_factor)) || Number(u.conversion_factor) < 1))

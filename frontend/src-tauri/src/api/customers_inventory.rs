@@ -494,24 +494,25 @@ fn inventory_index(conn: &Connection, query: &HashMap<String, String>) -> ApiRes
         params.push(json!(cat));
     }
     let sort = match query.get("sort").map(|s| s.as_str()) {
+        Some("name") => "p.name",
         Some("stock") => "p.stock",
         Some("selling_price") => "p.selling_price",
-        _ => "p.name",
+        _ => "p.created_at",
     };
-    let dir = if query.get("dir").map(|s| s.as_str()) == Some("desc") {
-        "DESC"
-    } else {
+    let dir = if query.get("dir").map(|s| s.as_str()) == Some("asc") {
         "ASC"
+    } else {
+        "DESC"
     };
     let sql = format!(
-        "SELECT p.id FROM products p{}{} ORDER BY {} {}",
+        "SELECT p.id FROM products p{} ORDER BY {} {}, p.id {}",
         if clauses.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", clauses.join(" AND "))
         },
-        "",
         sort,
+        dir,
         dir
     );
     let owned: Vec<rusqlite::types::Value> = params.iter().map(sql_param).collect();
@@ -1075,5 +1076,85 @@ mod tests {
                 .as_str()
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn product_and_inventory_lists_default_to_created_at_desc_id_desc() {
+        let app = TestApp::new();
+        let inserted: Vec<i64>;
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let unit_id: i64 = conn
+                .query_row("SELECT id FROM units LIMIT 1", [], |r| r.get(0))
+                .unwrap();
+            let rows = [
+                ("Alpha", "SORT1", "990000000001", "+1 day"),
+                ("Beta", "SORT2", "990000000002", "+2 days"),
+                ("Gamma", "SORT3", "990000000003", "+3 days"),
+                ("TieOne", "SORT4", "990000000004", "+3 days"),
+                ("TieTwo", "SORT5", "990000000005", "+3 days"),
+            ];
+            let mut ids = Vec::new();
+            for (name, sku, barcode, offset) in rows {
+                conn.execute(
+                    "INSERT INTO products (unit_id, name, sku, barcode, selling_price, stock, is_active, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 100, 10, 1, datetime('now', ?5), datetime('now', ?5))",
+                    rusqlite::params![unit_id, name, sku, barcode, offset],
+                )
+                .unwrap();
+                ids.push(conn.last_insert_rowid());
+            }
+            inserted = ids;
+        }
+        let expected = vec![inserted[4], inserted[3], inserted[2], inserted[1], inserted[0]];
+
+        for path in ["/products?per_page=100", "/inventory?per_page=100"] {
+            let list = app.call("GET", path, json!({}));
+            let ids: Vec<i64> = list["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["id"].as_i64().unwrap())
+                .filter(|id| inserted.contains(id))
+                .collect();
+            assert_eq!(ids, expected, "default order mismatch for {path}");
+        }
+
+        let page1 = app.call("GET", "/products?page=1&per_page=2&sort=created_at&dir=desc", json!({}));
+        let page1_ids: Vec<i64> = page1["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(page1_ids, expected[..2]);
+
+        let page2 = app.call("GET", "/products?page=2&per_page=2&sort=created_at&dir=desc", json!({}));
+        let page2_ids: Vec<i64> = page2["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(page2_ids, expected[2..4]);
+
+        let name_asc = app.call("GET", "/products?sort=name&dir=asc&all=1", json!({}));
+        let names: Vec<&str> = name_asc["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| inserted.contains(&p["id"].as_i64().unwrap()))
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Alpha", "Beta", "Gamma", "TieOne", "TieTwo"]);
+
+        let inventory_name_asc = app.call("GET", "/inventory?sort=name&dir=asc&per_page=100", json!({}));
+        let inv_names: Vec<&str> = inventory_name_asc["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| inserted.contains(&p["id"].as_i64().unwrap()))
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(inv_names, vec!["Alpha", "Beta", "Gamma", "TieOne", "TieTwo"]);
     }
 }

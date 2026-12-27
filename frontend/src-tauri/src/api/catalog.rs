@@ -798,11 +798,7 @@ fn products_index(
     } else {
         "DESC"
     };
-    let order_by = if sort == "p.created_at" || sort == "p.name" {
-        format!("{}, p.id {}", sort, dir)
-    } else {
-        format!("{} {}", sort, dir)
-    };
+    let order_by = format!("{} {}, p.id {}", sort, dir, dir);
 
     let mut sql = "SELECT p.id FROM products p".to_string();
     if !where_clauses.is_empty() {

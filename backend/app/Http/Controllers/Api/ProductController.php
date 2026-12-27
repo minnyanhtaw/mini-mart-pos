@@ -47,7 +47,7 @@ class ProductController extends Controller
         $sort = in_array($request->string('sort')->toString(), ['name', 'selling_price', 'stock', 'created_at'], true)
             ? $request->string('sort')->toString() : 'created_at';
         $dir = $request->string('dir')->toString() === 'asc' ? 'asc' : 'desc';
-        $q->orderBy($sort, $dir);
+        $q->orderBy($sort, $dir)->orderBy('id', $dir);
 
         if ($request->boolean('all')) {
             return response()->json(['data' => $q->get()]);

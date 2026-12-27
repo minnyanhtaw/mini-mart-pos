@@ -13,9 +13,11 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SortableHead } from '@/components/common/SortableHead'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useCategories, type Category } from '../hooks/useCategories'
+import { useTableRowKeyboard } from '@/hooks/useTableRowKeyboard'
 
 export function CategoriesListPage() {
   const { items, loading, search, setSearch, status, setStatus, sort, dir, toggleSort, setPage, meta, load } = useCategories()
+  const onRowKeyDown = useTableRowKeyboard()
   const [target, setTarget] = useState<Category | null>(null)
 
   const onDelete = async () => {
@@ -41,10 +43,10 @@ export function CategoriesListPage() {
                 <th className="py-2 pr-3">အခြေအနေ</th>
                 <th className="py-2 text-right">လုပ်ဆောင်ချက်</th>
               </tr></thead>
-              <tbody>
+              <tbody onKeyDown={onRowKeyDown}>
                 {loading && <tr><td className="py-8 text-center text-muted-foreground" colSpan={4}>ခဏစောင့်ပါ...</td></tr>}
                 {!loading && items.map((c) => (
-                  <tr key={c.id} className="border-b last:border-0 transition-colors hover:bg-muted/50">
+                  <tr key={c.id} tabIndex={0} data-row-index data-row-href={`/categories/${c.id}/edit`} className="border-b last:border-0 outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
                     <td className="py-2 pr-3 font-medium">{c.name}</td>
                     <td className="py-2 pr-3">{c.products_count ?? 0}</td>
                     <td className="py-2 pr-3">{c.is_active ? 'အသုံးပြု' : 'ပိတ်ထား'}</td>

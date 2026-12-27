@@ -295,3 +295,125 @@ export function receiptDataFromSale(sale: any, shop: any): ReceiptData {
     saleId: sale.id,
   }
 }
+
+export type BatchVoucher = {
+  invoiceNo: string
+  createdAt: string
+  cashierName?: string | null
+  customerName?: string | null
+  items: Array<{ name: string; quantity: number | string; unitPrice: number | string; lineTotal: number | string }>
+  discountAmount?: number | string
+  grandTotal: number | string
+  payments: Array<{ method: string; amount: number | string }>
+  changeAmount?: number | string
+  dueAmount?: number | string
+}
+
+const batchMoney = (n: number | string) => Number(n || 0).toLocaleString()
+
+export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promise<string> {
+  if (document.fonts?.ready) {
+    try { await document.fonts.ready } catch { /* ignore */ }
+  }
+  const width = 384
+  const margin = 12
+  const contentWidth = width - margin * 2
+  const lineHeight = 26
+  const fontFamily = '"Pyidaungsu", "Noto Sans Myanmar", "Myanmar Text", system-ui, sans-serif'
+  const regular = `400 20px ${fontFamily}`
+  const bold = `700 22px ${fontFamily}`
+
+  const measureCanvas = document.createElement('canvas')
+  measureCanvas.width = width
+  measureCanvas.height = 100
+  const m = measureCanvas.getContext('2d')
+  if (!m) throw new Error('Canvas not supported')
+
+  type Row = { kind: 'text'; text: string; font: string; align: 'left' | 'center' | 'right'; lh: number }
+    | { kind: 'pair'; left: string; right: string; font: string; lh: number }
+    | { kind: 'hr'; lh: number }
+    | { kind: 'gap'; lh: number }
+  const rows: Row[] = []
+  const pushWrapped = (text: string, font: string, align: 'left' | 'center' | 'right', lh: number, maxWidth = contentWidth) => {
+    m.font = font
+    for (const line of wrapText(m, text, maxWidth)) rows.push({ kind: 'text', text: line, font, align, lh })
+  }
+  const pushPair = (left: string, right: string, font = regular, lh = lineHeight) => {
+    m.font = font
+    const rightW = m.measureText(right).width
+    const leftMax = Math.max(40, contentWidth - rightW - 12)
+    const leftLines = wrapText(m, left, leftMax)
+    rows.push({ kind: 'pair', left: leftLines[0] || '', right, font, lh })
+    for (let i = 1; i < leftLines.length; i++) rows.push({ kind: 'text', text: leftLines[i], font, align: 'left', lh })
+  }
+  const hr = () => rows.push({ kind: 'hr', lh: 16 })
+  const gap = (px = 6) => rows.push({ kind: 'gap', lh: px })
+
+  pushWrapped(voucher.invoiceNo, bold, 'center', 28)
+  pushPair('အချိန်', new Date(voucher.createdAt).toLocaleString(), regular, lineHeight)
+  if (voucher.cashierName) pushPair('ရောင်းသူ', voucher.cashierName, regular, lineHeight)
+  if (voucher.customerName) pushPair('ဝယ်သူ', voucher.customerName, regular, lineHeight)
+  hr()
+  for (const item of voucher.items) {
+    pushWrapped(`${item.name}`, regular, 'left', lineHeight)
+    pushPair(`  ${batchMoney(item.quantity)} x ${batchMoney(item.unitPrice)}`, batchMoney(item.lineTotal), regular, lineHeight)
+  }
+  hr()
+  if (Number(voucher.discountAmount ?? 0) > 0) {
+    pushPair('လျှော့ဈေး', `-${batchMoney(voucher.discountAmount ?? 0)}`, regular, lineHeight)
+  }
+  for (const p of voucher.payments) {
+    pushPair(`ငွေ ${p.method}`, batchMoney(p.amount), regular, lineHeight)
+  }
+  if (Number(voucher.dueAmount ?? 0) > 0) {
+    pushPair('အကြွေးကျန်', batchMoney(voucher.dueAmount ?? 0), regular, lineHeight)
+  }
+  if (Number(voucher.changeAmount ?? 0) > 0) {
+    pushPair('ပြန်အမ်းငွေ', batchMoney(voucher.changeAmount ?? 0), regular, lineHeight)
+  }
+  pushPair('စုစုပေါင်း', batchMoney(voucher.grandTotal ?? 0), bold, 30)
+  gap(10)
+
+  const totalHeight = rows.reduce((sum, r) => sum + r.lh, 0) + margin * 2
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = Math.max(100, Math.ceil(totalHeight))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas not supported')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.fillStyle = '#000000'
+  ctx.textBaseline = 'top'
+  let y = margin
+  for (const row of rows) {
+    if (row.kind === 'gap') { y += row.lh; continue }
+    if (row.kind === 'hr') {
+      const yy = y + Math.floor(row.lh / 2)
+      ctx.strokeStyle = '#000'
+      ctx.lineWidth = 2
+      ctx.setLineDash([6, 4])
+      ctx.beginPath()
+      ctx.moveTo(margin, yy)
+      ctx.lineTo(width - margin, yy)
+      ctx.stroke()
+      ctx.setLineDash([])
+      y += row.lh
+      continue
+    }
+    ctx.font = row.font
+    ctx.fillStyle = '#000'
+    ctx.textAlign = row.kind === 'pair' ? 'left' : row.align ?? 'left'
+    if (row.kind === 'pair') {
+      ctx.fillText(row.left, margin, y)
+      ctx.textAlign = 'right'
+      ctx.fillText(row.right, width - margin, y)
+    } else {
+      ctx.fillText(row.text, row.align === 'center' ? width / 2 : row.align === 'right' ? width - margin : margin, y)
+    }
+    y += row.lh
+  }
+  const dataUrl = canvas.toDataURL('image/png')
+  const base64 = dataUrl.split(',')[1]
+  if (!base64) throw new Error('Failed to render batch voucher image')
+  return base64
+}
