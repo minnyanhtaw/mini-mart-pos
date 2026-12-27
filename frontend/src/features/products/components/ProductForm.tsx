@@ -258,7 +258,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             <div className="space-y-2"><Label>အမျိုးအစား</Label><SearchableSelect value={form.category_id} onChange={(v) => set('category_id', v)} placeholder="မရွေးပါ" options={[{ value: '', label: 'မရွေးပါ' }, ...categories.map((c) => ({ value: String(c.id), label: c.name }))]} /></div>
             <div className="space-y-2">
               <Label required>အရောင်းယူနစ် (အသေးဆုံး / လက်ကျန်တွက်ယူနစ်)</Label>
-              <SearchableSelect value={form.unit_id} onChange={changeBaseUnit} placeholder="ရွေးချယ်ပါ သို့မဟုတ် အသစ်ရိုက်ပါ" invalid={!!errors.unit_id} allowCreate onDelete={deleteUnit} options={[{ value: '', label: 'ရွေးချယ်ပါ' }, ...units.map((u) => ({ value: String(u.id), label: u.name })), ...(form.unit_id.startsWith('new:') ? [{ value: form.unit_id, label: form.unit_id.slice(4) }] : [])]} />
+              <SearchableSelect value={form.unit_id} onChange={changeBaseUnit} placeholder="ရွေးချယ်ပါ သို့မဟုတ် အသစ်ရိုက်ပါ" invalid={!!errors.unit_id} searchable allowCreate onDelete={deleteUnit} options={[{ value: '', label: 'ရွေးချယ်ပါ' }, ...units.map((u) => ({ value: String(u.id), label: u.name })), ...(form.unit_id.startsWith('new:') ? [{ value: form.unit_id, label: form.unit_id.slice(4) }] : [])]} />
               {errors.unit_id && <p className="text-xs text-destructive">လိုအပ်သည်</p>}
             </div>
           </div>
@@ -292,7 +292,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                 const step = Number(row.conversion_factor)
                 return (
                   <div key={row.key} className="grid gap-2 rounded border p-2 sm:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto] sm:items-end">
-                    <div className="space-y-1"><Label>ယူနစ် {index + 1}</Label><SearchableSelect value={row.unit_id} onChange={(v) => updateRow(row.key, 'unit_id', v)} placeholder="ရွေးချယ်ပါ သို့မဟုတ် အသစ်ရိုက်ပါ" allowCreate onDelete={deleteUnit} options={[{ value: '', label: 'ရွေးချယ်ပါ' }, ...options]} /></div>
+                    <div className="space-y-1"><Label>ယူနစ် {index + 1}</Label><SearchableSelect value={row.unit_id} onChange={(v) => updateRow(row.key, 'unit_id', v)} placeholder="ရွေးချယ်ပါ သို့မဟုတ် အသစ်ရိုက်ပါ" searchable allowCreate onDelete={deleteUnit} options={[{ value: '', label: 'ရွေးချယ်ပါ' }, ...options]} /></div>
                     <div className="space-y-1">
                       <Label>ပြောင်းလဲနှုန်း ({previousName})</Label>
                       <NumberInput min="1" placeholder="၁ နှင့်အထက်" value={row.conversion_factor} aria-invalid={conversionError} onValueChange={(v) => updateRow(row.key, 'conversion_factor', v)} />

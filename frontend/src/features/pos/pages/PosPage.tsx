@@ -345,10 +345,6 @@ export function PosPage() {
   const paidAmount = splitEnabled ? Math.min(splitPaidAmount, grandTotal) : Math.max(0, Number(effectivePaid || 0))
   const dueAmount = Math.max(0, grandTotal - paidAmount)
   const changeAmount = splitEnabled ? Math.max(0, splitPaidAmount - grandTotal) : Math.max(0, paidAmount - grandTotal)
-  const selectedCustomer = customers.find((c) => String(c.id) === customerId)
-  const overCreditLimit = !!selectedCustomer
-    && Number(selectedCustomer.credit_limit) > 0
-    && Number(selectedCustomer.outstanding_balance) + dueAmount > Number(selectedCustomer.credit_limit)
 
   const updateSplit = (index: number, patch: Partial<{ method: string; amount: string }>) => {
     setSplitPayments((prev) => prev.map((p, i) => i === index ? { ...p, ...patch } : p))
@@ -370,9 +366,6 @@ export function PosPage() {
     } else if (!customerId && dueAmount > 0) {
       next.payment = 'လျှောက်လာဖောက်သည်အတွက် ငွေပေးချေမှု မလုံလောက်ပါ'
       next.firstField = splitEnabled ? 'paid' : 'paid'
-    } else if (overCreditLimit) {
-      next.payment = 'အကြွေးကန့်သတ်ချက် ကျော်လွန်နေပါသည်'
-      next.firstField = 'customer'
     } else {
       const short = cart.find((l) => l.quantity * l.option.conversion > Number(l.product.stock))
       if (short) next.payment = `လက်ကျန်မလုံလောက်ပါ: ${short.product.name}`
@@ -765,7 +758,7 @@ export function PosPage() {
             <div className="space-y-2">
               <Label>ဖောက်သည်</Label>
               <div data-checkout-target="customer" className="contents">
-                <SearchableSelect autoFocus={checkoutFocus === 'customer'} allowCreate value={customerId} placeholder="လျှောက်လာဖောက်သည် သို့မဟုတ် အမည်ရိုက်ပါ"
+                <SearchableSelect autoFocus={checkoutFocus === 'customer'} searchable allowCreate value={customerId} placeholder="လျှောက်လာဖောက်သည် သို့မဟုတ် အမည်ရိုက်ပါ"
                   onChange={(v) => {
                     setErrors((p) => ({ ...p, payment: undefined, firstField: undefined }))
                     if (v.startsWith('new:')) {
@@ -781,11 +774,9 @@ export function PosPage() {
                     })),
                   ]} />
               </div>
-              {selectedCustomer && <p className="text-xs text-muted-foreground">Credit limit {money(selectedCustomer.credit_limit)} · လက်ရှိကျန်ငွေ {money(selectedCustomer.outstanding_balance)}</p>}
             </div>
-
-            <div className="space-y-2">
-              <Label>လျှော့ဈေး</Label>
+              <div className="space-y-2">
+                <Label>လျှော့ဈေး</Label>
               <div data-checkout-target="discount" className="contents">
                 <NumberInput autoFocus={checkoutFocus === 'discount'} min="0" value={discount} onValueChange={(v) => { setDiscount(v); setErrors((p) => ({ ...p, payment: undefined, firstField: undefined })) }} />
               </div>
@@ -847,7 +838,6 @@ export function PosPage() {
             )}
             <div className="space-y-2"><Label>မှတ်ချက်</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>
             {errors.payment && <p className="text-xs text-destructive">{errors.payment}</p>}
-            {!errors.payment && overCreditLimit && <p className="text-xs text-destructive">အကြွေးကန့်သတ်ချက် ကျော်လွန်နေပါသည်</p>}
             {checkoutReady && !Object.values(errors).some(Boolean) && (
               <p className="rounded-md border border-primary/40 bg-primary/5 p-2 text-xs text-primary">အဆင်သင့်ဖြစ်ပါပြီ · Ctrl+Enter ဖြင့် ရောင်းချပြီးပါစေ</p>
             )}
