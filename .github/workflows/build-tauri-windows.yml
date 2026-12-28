@@ -63,8 +63,9 @@ jobs:
       - name: Upload Windows installers as CI artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tauri-windows-ci-installers
+          name: tauri-windows-ci-installers-${{ github.sha }}
           path: |
             frontend/src-tauri/target/release/bundle/nsis/*-setup.exe
             frontend/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
           retention-days: 14

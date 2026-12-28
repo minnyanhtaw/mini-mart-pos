@@ -31,6 +31,8 @@ jobs:
       msi: ${{ steps.collect.outputs.msi }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -59,6 +61,26 @@ jobs:
       - name: Build Windows installers (NSIS + MSI)
         working-directory: frontend
         run: npm run build:tauri -- --bundles nsis,msi
+
+      - name: Align versions to release tag
+        shell: pwsh
+        run: |
+          $tag = "$env:GITHUB_REF_NAME"
+          if ($env:GITHUB_REF_TYPE -ne 'tag') { $tag = "${{ github.event.inputs.tag }}" }
+          if (-not $tag -and "${{ github.event.inputs.dry_run }}" -eq "true") { $tag = "v1.0.0" }
+          if (-not $tag) { throw "No release tag resolved for version alignment" }
+          $ver = $tag.TrimStart('v')
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+') { throw "Tag '$tag' is not a semver tag (expected vX.Y.Z)" }
+          $tauri = Get-Content frontend/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $tauri.version = $ver
+          $tauri | ConvertTo-Json -Depth 100 | Set-Content frontend/src-tauri/tauri.conf.json -Encoding UTF8
+          $cargo = Get-Content frontend/src-tauri/Cargo.toml -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version = "[^"]+"', "version = "$ver"", 1)
+          Set-Content frontend/src-tauri/Cargo.toml $cargo -Encoding UTF8
+          $pkg = Get-Content frontend/package.json -Raw | ConvertFrom-Json
+          $pkg.version = $ver
+          $pkg | ConvertTo-Json -Depth 100 | Set-Content frontend/package.json -Encoding UTF8
+          Write-Host "Aligned versions to $ver from $tag"
 
       - name: Collect Windows artifacts
         id: collect
@@ -96,6 +118,8 @@ jobs:
       RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -152,6 +176,20 @@ jobs:
         working-directory: frontend
         run: npm install -g @tauri-apps/cli@2
 
+      - name: Align versions to release tag
+        shell: bash
+        run: |
+          set -euxo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then TAG="${{ github.event.inputs.tag }}"; fi
+          if [[ -z "$TAG" && "${{ github.event.inputs.dry_run }}" == "true" ]]; then TAG="v1.0.0"; fi
+          if [[ -z "$TAG" ]]; then echo "No release tag resolved for version alignment" >&2; exit 1; fi
+          VER="${TAG#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then echo "Tag '$TAG' is not semver (vX.Y.Z)" >&2; exit 1; fi
+          node -e "const fs=require('fs'); for (const f of ['frontend/package.json','frontend/src-tauri/tauri.conf.json']) { const j=JSON.parse(fs.readFileSync(f)); j.version='$VER'; fs.writeFileSync(f, JSON.stringify(j,null,2)+'\n'); }"
+          python3 -c "import re, pathlib; p=pathlib.Path('frontend/src-tauri/Cargo.toml'); s=p.read_text(); p.write_text(re.sub(r'(?m)^version = \"[^\"]+\"', 'version = \"$VER\"', s, count=1))"
+          echo "Aligned versions to $VER from $TAG"
+
       - name: Prepare signing keystore
         shell: bash
         run: |
@@ -183,9 +221,9 @@ jobs:
           PROPS
           echo "ANDROID_SIGNING=configured" >> $GITHUB_ENV
 
-      - name: Build Android release APK
+      - name: Build Android release APK (universal ABIs)
         working-directory: frontend
-        run: npx tauri android build --apk --target aarch64 --ci
+        run: npx tauri android build --apk --ci
 
       - name: Collect Android APK
         id: collect
@@ -193,13 +231,31 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p android-artifacts
-          find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' -print -exec cp {} android-artifacts/ \;
+          find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*universal*release*' -print -exec cp {} android-artifacts/ \; || true
+          if ! ls android-artifacts/*.apk >/dev/null 2>&1; then
+            find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' -print -exec cp {} android-artifacts/ \;
+          fi
           ls -la android-artifacts/
-          APK=$(ls android-artifacts/*.apk | head -1)
+          APK=""
+          if ls android-artifacts/*universal*release*.apk >/dev/null 2>&1; then
+            APK=$(ls android-artifacts/*universal*release*.apk | head -1)
+          else
+            APK=$(ls android-artifacts/*.apk | head -1)
+          fi
           if [[ -z "$APK" ]]; then echo 'ERROR: No release APK found' && exit 1; fi
           cp "$APK" "$RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk"
           echo "apk=$RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk" >> $GITHUB_OUTPUT
           echo "Android APK: $RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk"
+
+      - name: Verify Android APK signature
+        shell: bash
+        run: |
+          set -euxo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [[ ! -x "$APKSIGNER" ]]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+          fi
+          "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/Mini-Mart-POS-Android-Universal.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -259,11 +315,16 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [[ -z "$TAG" || "$TAG" == "refs/"* ]]; then
+          if [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
-          if [[ -z "$TAG" ]]; then
+          if [[ -z "$TAG" && "${{ github.event.inputs.dry_run }}" == "true" ]]; then
             TAG="v1.0.0"
+            echo "Dry run: defaulting tag to $TAG for build validation (no release will be published)."
+          fi
+          if [[ -z "$TAG" ]]; then
+            echo "ERROR: No release tag resolved. Push a v* tag or provide workflow_dispatch input 'tag'." >&2
+            exit 1
           fi
           echo "TAG=$TAG" >> $GITHUB_ENV
           echo "Release tag: $TAG"
@@ -292,7 +353,8 @@ jobs:
           TAG="${TAG}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists. Updating assets (preserving existing release notes)."
+            echo "Release $TAG already exists. Updating assets (preserving existing release notes/tag)."
+            gh release edit "$TAG" --prerelease=false --latest
             gh release upload "$TAG" \
               release-artifacts/windows/Mini-Mart-POS-Windows-x64-Setup.exe \
               release-artifacts/windows/Mini-Mart-POS-Windows-x64.msi \

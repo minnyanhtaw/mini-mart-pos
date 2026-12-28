@@ -123,17 +123,29 @@ jobs:
           keyPassword=$ANDROID_KEY_PASSWORD
           PROPS
 
-      - name: Build Android release APK
+      - name: Build Android release APK (signed, universal when supported)
+        if: env.HAS_ANDROID_SIGNING == 'true'
         working-directory: frontend
-        run: npx tauri android build --apk --target aarch64 --ci
+        run: npx tauri android build --apk --ci
 
       - name: Collect release APK
+        if: env.HAS_ANDROID_SIGNING == 'true'
         shell: bash
         run: |
           set -euxo pipefail
           mkdir -p android-artifacts/release
           find frontend/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' -print -exec cp {} android-artifacts/release/ \;
           ls -la android-artifacts/release
+
+      - name: Verify APK signature (when signing configured)
+        if: env.HAS_ANDROID_SIGNING == 'true'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
+          APK=$(ls android-artifacts/release/*universal*release*.apk 2>/dev/null | head -1 || ls android-artifacts/release/*.apk | head -1)
+          "$APKSIGNER" verify --print-certs "$APK"
+
 
       - name: Upload signed release APK
         if: env.HAS_ANDROID_SIGNING == 'true'
