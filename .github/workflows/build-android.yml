@@ -155,10 +155,3 @@ jobs:
           path: android-artifacts/release/*.apk
           if-no-files-found: error
 
-      - name: Upload unsigned release APK (signing secrets not configured)
-        if: env.HAS_ANDROID_SIGNING != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mini-mart-pos-android-release-unsigned-apk
-          path: android-artifacts/release/*.apk
-          if-no-files-found: error

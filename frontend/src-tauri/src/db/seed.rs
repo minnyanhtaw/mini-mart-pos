@@ -195,7 +195,7 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
         .map_err(|e| e.to_string())?;
 
     tx.execute(
-        "INSERT INTO permission_user (permission_id, user_id) SELECT id, ?1 FROM permissions",
+        "INSERT OR IGNORE INTO permission_user (permission_id, user_id) SELECT id, ?1 FROM permissions",
         params![admin_id],
     )
     .map_err(|e| e.to_string())?;

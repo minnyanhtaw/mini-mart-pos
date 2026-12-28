@@ -15,6 +15,8 @@ class AdminUserSeeder extends Seeder
             ['email' => 'admin@gmail.com'],
             ['name' => 'Admin', 'password' => Hash::make('asdffdsa'), 'phone' => null, 'is_active' => true]
         );
-        $admin->permissions()->sync(Permission::query()->pluck('id'));
+        if ($admin->wasRecentlyCreated) {
+            $admin->permissions()->syncWithoutDetaching(Permission::query()->pluck('id'));
+        }
     }
 }
