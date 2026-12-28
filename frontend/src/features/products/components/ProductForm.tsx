@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api, productImageUrl } from '@/lib/api'
+import { isProductFormBarcodeField } from '@/lib/product-form-keys'
 import { compressImage } from '@/lib/imageCompress'
 import { BarcodeScannerDialog } from '@/features/pos/components/BarcodeScannerDialog'
 import { stockBreakdown, type Product } from '../hooks/useProducts'
@@ -64,7 +65,7 @@ const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျ
 function BarcodeInputField({ value, onChange, onScan, ariaLabel }: { value: string; onChange: (v: string) => void; onScan: () => void; ariaLabel: string }) {
   return (
     <div className="flex gap-2">
-      <Input value={value} aria-label={ariaLabel} onChange={(e) => onChange(e.target.value)} />
+      <Input data-barcode-field="true" value={value} aria-label={ariaLabel} onChange={(e) => onChange(e.target.value)} />
       <Button type="button" variant="outline" size="icon" onClick={onScan} aria-label={`Scan ${ariaLabel}`} title="Scan barcode with camera"><Camera className="size-4" /></Button>
     </div>
   )
@@ -189,6 +190,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
           if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
             && e.target instanceof HTMLInputElement && e.target.type !== 'submit') {
             e.preventDefault()
+            if (isProductFormBarcodeField(e.target)) return
             e.currentTarget.requestSubmit()
           }
         }} onSubmit={(e) => {

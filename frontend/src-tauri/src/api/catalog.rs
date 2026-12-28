@@ -931,9 +931,25 @@ fn generate_sku(conn: &Connection) -> String {
 
 fn check_barcode_conflicts(
     conn: &Connection,
+    base_barcode: Option<&str>,
     codes: &HashSet<String>,
     exclude_product_id: Option<i64>,
 ) -> Result<(), ApiResponse> {
+    if let Some(code) = base_barcode.filter(|c| !c.is_empty()) {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE barcode = ?1 AND (?2 IS NULL OR id != ?2)",
+                params![code, exclude_product_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists > 0 {
+            return Err(validation_error(
+                "barcode",
+                "The barcode has already been taken.",
+            ));
+        }
+    }
     for code in codes {
         let conflict: i64 = conn
             .query_row(
@@ -1123,33 +1139,113 @@ fn validate_product_data(
     }
     let product_units = json_object_array(data, "product_units");
     for (idx, unit) in product_units.iter().enumerate() {
-        let factor = unit.get("conversion_factor").and_then(|v| {
-            v.as_i64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        });
-        if factor.is_none() || factor.unwrap() < 1 {
-            errors.insert(
-                format!("product_units.{}.conversion_factor", idx),
-                json!(["ပြောင်းလဲနှုန်း ၁ နှင့်အထက် ဖြစ်ရပါမည်"]),
-            );
+        let raw_factor = unit.get("conversion_factor");
+        let factor = match raw_factor {
+            Some(Value::Number(n)) => n.as_i64(),
+            Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        };
+        let key = format!("product_units.{}.conversion_factor", idx);
+        let message = match raw_factor {
+            None | Some(Value::Null) => Some(format!("The {} field is required.", key)),
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                Some(format!("The {} field is required.", key))
+            }
+            _ if factor.is_none() => Some(format!("The {} field must be an integer.", key)),
+            _ if factor.unwrap_or(0) < 1 => Some(format!("The {} field must be at least 1.", key)),
+            _ => None,
+        };
+        if let Some(message) = message {
+            errors.insert(key, json!([message]));
         }
     }
     let mut codes: HashSet<String> = HashSet::new();
-    if let Some(code) = nullable_str(data, "barcode") {
-        codes.insert(code);
+    match data.get("barcode") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(_)) => {
+            if let Some(code) = nullable_str(data, "barcode") {
+                if code.chars().count() > 100 {
+                    errors.insert(
+                        "barcode".into(),
+                        json!(["The barcode field must not be greater than 100 characters."]),
+                    );
+                }
+                codes.insert(code);
+            }
+        }
+        _ => {
+            errors.insert(
+                "barcode".into(),
+                json!(["The barcode field must be a string."]),
+            );
+        }
     }
-    for code in json_string_array(data, "barcodes") {
-        codes.insert(code);
+    let extra_barcodes = match data.get("barcodes") {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    for (idx, value) in extra_barcodes.iter().enumerate() {
+        match value {
+            Value::Null => {}
+            Value::String(s) => {
+                let code = s.trim().to_string();
+                if code.chars().count() > 100 {
+                    errors.insert(
+                        format!("barcodes.{}", idx),
+                        json!([format!(
+                            "The barcodes.{} field must not be greater than 100 characters.",
+                            idx
+                        )]),
+                    );
+                }
+                if !code.is_empty() {
+                    codes.insert(code);
+                }
+            }
+            _ => {
+                errors.insert(
+                    format!("barcodes.{}", idx),
+                    json!([format!("The barcodes.{} field must be a string.", idx)]),
+                );
+            }
+        }
     }
-    for unit in &product_units {
-        if let Some(code) = nullable_str(unit, "barcode") {
-            codes.insert(code);
+    for (idx, unit) in product_units.iter().enumerate() {
+        match unit.get("barcode") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => {
+                let code = s.trim().to_string();
+                if code.chars().count() > 100 {
+                    errors.insert(
+                        format!("product_units.{}.barcode", idx),
+                        json!([format!("The product_units.{}.barcode field must not be greater than 100 characters.", idx)]),
+                    );
+                }
+                if !code.is_empty() {
+                    codes.insert(code);
+                }
+            }
+            _ => {
+                errors.insert(
+                    format!("product_units.{}.barcode", idx),
+                    json!([format!(
+                        "The product_units.{}.barcode field must be a string.",
+                        idx
+                    )]),
+                );
+            }
         }
     }
     if !errors.is_empty() {
         return Err(validation_response(errors));
     }
-    check_barcode_conflicts(conn, &codes, exclude_id)?;
+    check_barcode_conflicts(
+        conn,
+        nullable_str(data, "barcode").as_deref(),
+        &codes,
+        exclude_id,
+    )?;
 
     let base_unit_id = resolve_unit_value(conn, data.get("unit_id").unwrap_or(&Value::Null), 1)?;
     let mut unit_ids = Vec::new();
@@ -1986,6 +2082,114 @@ mod tests {
         assert_eq!(unit, "CI Unit");
         drop(conn);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn product_barcode_validation_preserves_laravel_json_messages() {
+        let mut app = TestApp::new();
+        let base = json!({
+            "name": "Barcode Test Item",
+            "unit_id": 1,
+            "purchase_price": 100,
+            "selling_price": 200,
+        });
+
+        let missing = app.call("POST", "/products", base.clone());
+        assert_eq!(
+            missing.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&missing.body)
+        );
+
+        let mut invalid = base.clone();
+        invalid["barcode"] = json!("B".repeat(101));
+        let resp = app.call("POST", "/products", invalid);
+        assert_eq!(resp.status, 422);
+        assert_eq!(resp.content_type, "application/json");
+        assert_eq!(
+            json(&resp)["message"],
+            "The barcode field must not be greater than 100 characters."
+        );
+        assert_eq!(
+            json(&resp)["errors"]["barcode"][0],
+            "The barcode field must not be greater than 100 characters."
+        );
+
+        let mut duplicate = base.clone();
+        duplicate["barcode"] = json!("BC-DUP-001");
+        let first = app.call("POST", "/products", duplicate.clone());
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        let second = app.call("POST", "/products", duplicate);
+        assert_eq!(second.status, 422);
+        assert_eq!(second.content_type, "application/json");
+        assert_eq!(
+            json(&second)["message"],
+            "The barcode has already been taken."
+        );
+        assert_eq!(
+            json(&second)["errors"]["barcode"][0],
+            "The barcode has already been taken."
+        );
+
+        let mut secondary_owner = base.clone();
+        secondary_owner["barcodes"] = json!(["SECONDARY-BC-001"]);
+        let owner_resp = app.call("POST", "/products", secondary_owner);
+        assert_eq!(
+            owner_resp.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&owner_resp.body)
+        );
+        let mut secondary_user = base.clone();
+        secondary_user["product_units"] =
+            json!([{ "unit_id": 2, "conversion_factor": 1, "barcode": "SECONDARY-BC-001" }]);
+        let resp = app.call("POST", "/products", secondary_user);
+        assert_eq!(resp.status, 422);
+        assert_eq!(json(&resp)["message"], "ဘားကုဒ် အခြား ပစ္စည်းတွင် အသုံးပြုထားပါသည်");
+        assert_eq!(
+            json(&resp)["errors"]["barcode"][0],
+            "ဘားကုဒ် အခြား ပစ္စည်းတွင် အသုံးပြုထားပါသည်"
+        );
+
+        let first_id = json(&first)["id"].as_i64().unwrap();
+        let mut own = base.clone();
+        own["barcode"] = json!("BC-DUP-001");
+        own["product_units"] = json!([{ "unit_id": 2, "conversion_factor": 0 }]);
+        let update = app.call("PUT", &format!("/products/{}", first_id), own);
+        assert_eq!(update.status, 422);
+        assert_eq!(
+            json(&update)["message"],
+            "The product_units.0.conversion_factor field must be at least 1."
+        );
+        assert_eq!(
+            json(&update)["errors"]["product_units.0.conversion_factor"][0],
+            "The product_units.0.conversion_factor field must be at least 1."
+        );
+
+        let mut missing_fields = base.clone();
+        missing_fields["name"] = json!("");
+        missing_fields["product_units"] = json!([{ "unit_id": 2, "conversion_factor": null }]);
+        let resp = app.call("POST", "/products", missing_fields);
+        assert_eq!(resp.status, 422);
+        assert_eq!(resp.content_type, "application/json");
+        assert_eq!(
+            json(&resp)["message"],
+            "The name field is required. (and 1 more error)"
+        );
+        assert_eq!(
+            json(&resp)["errors"]["name"][0],
+            "The name field is required."
+        );
+        assert_eq!(
+            json(&resp)["errors"]["product_units.0.conversion_factor"][0],
+            "The product_units.0.conversion_factor field is required."
+        );
     }
 
     fn dispatch_storage(media_dir: &std::path::Path, url: &str) -> ApiResponse {

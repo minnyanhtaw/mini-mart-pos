@@ -201,10 +201,29 @@ fn error_response(status: u16, message: &str) -> ApiResponse {
 }
 
 fn validation_response(errors: Map<String, Value>) -> ApiResponse {
-    json_response(
-        422,
-        json!({ "message": "The given data was invalid.", "errors": errors }),
-    )
+    let mut messages = Vec::new();
+    for value in errors.values() {
+        if let Some(items) = value.as_array() {
+            for item in items {
+                if let Some(message) = item.as_str() {
+                    messages.push(message.to_string());
+                }
+            }
+        } else if let Some(message) = value.as_str() {
+            messages.push(message.to_string());
+        }
+    }
+    let message = match messages.len() {
+        0 => "The given data was invalid.".to_string(),
+        1 => messages.remove(0),
+        total => {
+            let first = messages.remove(0);
+            let remaining = total - 1;
+            let plural = if remaining == 1 { "error" } else { "errors" };
+            format!("{} (and {} more {})", first, remaining, plural)
+        }
+    };
+    json_response(422, json!({ "message": message, "errors": errors }))
 }
 
 fn parse_json(body: &[u8]) -> Result<Map<String, Value>, ApiResponse> {
@@ -1000,6 +1019,55 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn validation_response_summarizes_messages_like_laravel() {
+        let empty = validation_response(Map::new());
+        assert_eq!(empty.status, 422);
+        assert_eq!(empty.content_type, "application/json");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&empty.body).unwrap()["message"],
+            "The given data was invalid."
+        );
+
+        let mut single = Map::new();
+        single.insert(
+            "barcode".into(),
+            json!(["The barcode has already been taken."]),
+        );
+        let single = validation_response(single);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&single.body).unwrap()["message"],
+            "The barcode has already been taken."
+        );
+
+        let mut two = Map::new();
+        two.insert("name".into(), json!(["The name field is required."]));
+        two.insert(
+            "barcode".into(),
+            json!(["The barcode field must be a string."]),
+        );
+        let two = validation_response(two);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&two.body).unwrap()["message"],
+            "The name field is required. (and 1 more error)"
+        );
+
+        let mut three = Map::new();
+        three.insert("name".into(), json!(["The name field is required."]));
+        three.insert(
+            "barcode".into(),
+            json!([
+                "The barcode field must be a string.",
+                "Another barcode error."
+            ]),
+        );
+        let three = validation_response(three);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&three.body).unwrap()["message"],
+            "The name field is required. (and 2 more errors)"
+        );
+    }
 
     struct TestApp {
         dir: PathBuf,
