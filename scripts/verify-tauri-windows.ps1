@@ -154,10 +154,6 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $receipt = Invoke-LoopbackApi 'GET' $Port '/settings/receipt' $null $token
     Assert ($receipt.Data.data.shop_name -eq 'Mini Mart') "$Phase receipt shop name mismatch"
 
-    $barcode = Invoke-LoopbackApi 'GET' $Port '/products-barcode/885000000001' $null $token
-    Assert ($barcode.Status -eq 200 -and $barcode.Data.id) "$Phase barcode lookup failed"
-    Assert ($null -ne $barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
-
     $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase $runTag" } $token
     Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
     $brand = Invoke-LoopbackApi 'POST' $Port '/brands' @{ name = "CI Brand $Phase" } $token
@@ -165,6 +161,10 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $units = Invoke-LoopbackApi 'GET' $Port '/units?all=1' $null $token
     $unitId = [int]($units.Data.data | Select-Object -First 1).id
     Assert ($unitId -gt 0) "$Phase no units seeded"
+
+    $barcodeTest = "8859$runTag$($Phase.Length)"
+    $barcode = Invoke-LoopbackApi 'GET' $Port "/products-barcode/$barcodeTest" $null $token
+    Assert ($barcode.Status -eq 404) "$Phase barcode lookup for nonexistent product should 404"
 
     $boundary = '----MiniMartCIBoundary'
     $png = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==')
@@ -202,6 +202,9 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $productResponse = Invoke-WebRequest @form
     $product = $productResponse.Content | ConvertFrom-Json
     Assert ($productResponse.StatusCode -eq 201 -and $product.image_url -like '/storage/*') "$Phase product image upload failed: $($productResponse.Content)"
+
+    $barcodeLookup = Invoke-LoopbackApi 'GET' $Port "/products-barcode/$barcodeTest" $null $token
+    Assert ($barcodeLookup.Status -eq 200 -and $barcodeLookup.Data.id -eq $product.id) "$Phase barcode lookup failed"
 
     $img = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$($product.image_url)" -NoProxy -UseBasicParsing -TimeoutSec 15
     Assert ($img.StatusCode -eq 200 -and $img.Headers.'Content-Type' -like 'image/*') "$Phase local media serving failed"
