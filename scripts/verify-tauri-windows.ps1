@@ -35,11 +35,32 @@ function Invoke-LoopbackApi([string]$Method, [int]$Port, [string]$Path, $Body = 
         $request.ContentType = 'application/json'
         $request.Body = ($Body | ConvertTo-Json -Depth 12 -Compress)
     }
-    $response = Invoke-WebRequest @request
+    try {
+        $response = Invoke-WebRequest @request
+        $status = [int]$response.StatusCode
+        $content = $response.Content
+    } catch {
+        $exception = $_.Exception
+        $httpResponse = $null
+        if ($exception.PSObject.Properties['Response']) { $httpResponse = $exception.Response }
+        elseif ($exception.PSObject.Properties['InnerException'] -and $exception.InnerException.PSObject.Properties['Response']) {
+            $httpResponse = $exception.InnerException.Response
+        }
+        if ($null -eq $httpResponse) { throw }
+        $status = [int]$httpResponse.StatusCode
+        if ($httpResponse.ContentReadStream) {
+            $reader = [System.IO.StreamReader]::new($httpResponse.ContentReadStream)
+            $content = $reader.ReadToEnd()
+        } elseif ($exception.PSObject.Properties['ErrorDetails'] -and $exception.ErrorDetails) {
+            $content = $exception.ErrorDetails.Message
+        } else {
+            $content = ''
+        }
+    }
     return @{
-        Status = [int]$response.StatusCode
-        Content = $response.Content
-        Data = ($response.Content | ConvertFrom-Json)
+        Status = $status
+        Content = $content
+        Data = if ($content) { $content | ConvertFrom-Json } else { $null }
     }
 }
 
