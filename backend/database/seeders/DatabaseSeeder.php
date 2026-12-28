@@ -18,7 +18,7 @@ class DatabaseSeeder extends Seeder
             'foods' => 'စားသောက်ကုန်',
             'beverages' => 'အချိုရည်',
         ] as $slug => $name) {
-            Category::query()->updateOrCreate(['slug' => $slug], ['name' => $name, 'is_active' => true]);
+            Category::query()->firstOrCreate(['slug' => $slug], ['name' => $name, 'is_active' => true]);
         }
     }
 }

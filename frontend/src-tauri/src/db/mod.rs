@@ -1,5 +1,6 @@
 mod schema;
 mod seed;
+pub use seed::{seed_demo_data, seed_if_empty};
 
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -8,13 +9,6 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 pub fn open_connection(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
@@ -113,11 +107,27 @@ pub fn export_snapshot(db_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn unique_suffix() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{}", nanos, std::process::id())
+}
+
 pub fn backup_db(db_path: &Path, backup_dir: &Path, label: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(backup_dir).map_err(|e| e.to_string())?;
-    let dest = backup_dir.join(format!("{}-{}.sqlite", label, now_secs()));
+    let dest = backup_dir.join(format!("{}-{}.sqlite", label, unique_suffix()));
     export_snapshot(db_path, &dest)?;
     Ok(dest)
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("unable to remove {}: {}", path.display(), e)),
+    }
 }
 
 pub fn restore_db(backup_path: &Path, db_path: &Path, backup_dir: &Path) -> Result<(), String> {
@@ -138,12 +148,8 @@ pub fn restore_db(backup_path: &Path, db_path: &Path, backup_dir: &Path) -> Resu
     drop(check);
 
     if db_path.exists() {
-        let _ = backup_db(db_path, backup_dir, "before-restore");
+        backup_db(db_path, backup_dir, "before-restore")?;
     }
-
-    let temp = db_path.with_extension("sqlite.restore-tmp");
-    fs::copy(&backup, &temp).map_err(|e| e.to_string())?;
-    fs::rename(&temp, db_path).map_err(|e| e.to_string())?;
 
     let wal = db_path.with_file_name(format!(
         "{}-wal",
@@ -153,8 +159,18 @@ pub fn restore_db(backup_path: &Path, db_path: &Path, backup_dir: &Path) -> Resu
         "{}-shm",
         db_path.file_name().unwrap().to_string_lossy()
     ));
-    let _ = fs::remove_file(wal);
-    let _ = fs::remove_file(shm);
+    remove_file_if_exists(&wal)?;
+    remove_file_if_exists(&shm)?;
+
+    let temp = db_path.with_extension("sqlite.restore-tmp");
+    fs::copy(&backup, &temp).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })?;
+    if let Err(err) = fs::rename(&temp, db_path) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.to_string());
+    }
     Ok(())
 }
 
@@ -380,6 +396,41 @@ mod tests {
                 .unwrap();
             assert_eq!(admin_count, 1);
         }
+    }
+
+    #[test]
+    fn restore_removes_wal_and_shm_files_and_keeps_distinct_safety_backups() {
+        let dir = TestDir::new();
+        {
+            let conn = initialize(&dir.db(), &dir.backups()).unwrap();
+            conn.execute(
+                "UPDATE settings SET value = 'Updated Shop' WHERE key = 'shop_name'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let first = backup_db(&dir.db(), &dir.backups(), "manual").unwrap();
+        let second = backup_db(&dir.db(), &dir.backups(), "manual").unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists());
+        assert!(second.exists());
+
+        restore_db(&second, &dir.db(), &dir.backups()).unwrap();
+        let wal = dir.0.join("mini-mart-pos.sqlite-wal");
+        let shm = dir.0.join("mini-mart-pos.sqlite-shm");
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+
+        let conn = open_connection(&dir.db()).unwrap();
+        let shop: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'shop_name'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shop, "Updated Shop");
     }
 
     #[test]

@@ -1,17 +1,17 @@
-name: Build Tauri Windows
+name: Build Tauri Windows (CI)
 
 on:
   push:
     branches: ['tauri/windows-ci']
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,13 +60,12 @@ jobs:
       - name: Build Windows diagnostic installers
         working-directory: frontend
         run: npm run build:tauri:diagnostic -- --bundles nsis,msi
-      - name: Release Windows installers
-        uses: softprops/action-gh-release@v2
+      - name: Upload Windows installers as CI artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('tauri-win-ci-{0}', github.run_id) }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || format('Tauri Windows CI build {0}', github.run_id) }}
-          prerelease: ${{ github.ref_type != 'tag' }}
-          fail_on_unmatched_files: true
-          files: |
+          name: tauri-windows-ci-installers-${{ github.sha }}
+          path: |
             frontend/src-tauri/target/release/bundle/nsis/*-setup.exe
             frontend/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14

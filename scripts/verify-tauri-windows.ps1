@@ -35,11 +35,32 @@ function Invoke-LoopbackApi([string]$Method, [int]$Port, [string]$Path, $Body = 
         $request.ContentType = 'application/json'
         $request.Body = ($Body | ConvertTo-Json -Depth 12 -Compress)
     }
-    $response = Invoke-WebRequest @request
+    try {
+        $response = Invoke-WebRequest @request
+        $status = [int]$response.StatusCode
+        $content = $response.Content
+    } catch {
+        $exception = $_.Exception
+        $httpResponse = $null
+        if ($exception.PSObject.Properties['Response']) { $httpResponse = $exception.Response }
+        elseif ($exception.PSObject.Properties['InnerException'] -and $exception.InnerException.PSObject.Properties['Response']) {
+            $httpResponse = $exception.InnerException.Response
+        }
+        if ($null -eq $httpResponse) { throw }
+        $status = [int]$httpResponse.StatusCode
+        if ($httpResponse.ContentReadStream) {
+            $reader = [System.IO.StreamReader]::new($httpResponse.ContentReadStream)
+            $content = $reader.ReadToEnd()
+        } elseif ($exception.PSObject.Properties['ErrorDetails'] -and $exception.ErrorDetails) {
+            $content = $exception.ErrorDetails.Message
+        } else {
+            $content = ''
+        }
+    }
     return @{
-        Status = [int]$response.StatusCode
-        Content = $response.Content
-        Data = ($response.Content | ConvertFrom-Json)
+        Status = $status
+        Content = $content
+        Data = if ($content) { $content | ConvertFrom-Json } else { $null }
     }
 }
 
@@ -154,23 +175,24 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $receipt = Invoke-LoopbackApi 'GET' $Port '/settings/receipt' $null $token
     Assert ($receipt.Data.data.shop_name -eq 'Mini Mart') "$Phase receipt shop name mismatch"
 
-    $barcode = Invoke-LoopbackApi 'GET' $Port '/products-barcode/885000000001' $null $token
-    Assert ($barcode.Status -eq 200 -and $barcode.Data.id) "$Phase barcode lookup failed"
-    Assert ($null -ne $barcode.Data.matched_unit) "$Phase barcode matched_unit missing"
-
     $category = Invoke-LoopbackApi 'POST' $Port '/categories' @{ name = "CI Cat $Phase $runTag" } $token
     Assert ($category.Status -eq 201 -and $category.Data.id) "$Phase category create failed: $($category.Content)"
     $brand = Invoke-LoopbackApi 'POST' $Port '/brands' @{ name = "CI Brand $Phase" } $token
     Assert ($brand.Status -eq 201 -and $brand.Data.id) "$Phase brand create failed: $($brand.Content)"
-    $units = Invoke-LoopbackApi 'GET' $Port '/units?all=1' $null $token
-    $unitId = [int]($units.Data.data | Select-Object -First 1).id
-    Assert ($unitId -gt 0) "$Phase no units seeded"
+    $unitRef = "new:CI Unit $Phase"
+    $customer = Invoke-LoopbackApi 'POST' $Port '/customers' @{ name = "CI Customer $Phase $runTag" } $token
+    Assert ($customer.Status -eq 201 -and $customer.Data.id) "$Phase customer create failed: $($customer.Content)"
+    $customerId = [int]$customer.Data.id
+
+    $barcodeTest = "8859$runTag$($Phase.Length)"
+    $barcode = Invoke-LoopbackApi 'GET' $Port "/products-barcode/$barcodeTest" $null $token
+    Assert ($barcode.Status -eq 404) "$Phase barcode lookup for nonexistent product should 404"
 
     $boundary = '----MiniMartCIBoundary'
     $png = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==')
     $fields = @{
         name = "CI Product $Phase"
-        unit_id = "$unitId"
+        unit_id = $unitRef
         purchase_price = '100'
         selling_price = '1000'
         stock = '10'
@@ -203,6 +225,11 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     $product = $productResponse.Content | ConvertFrom-Json
     Assert ($productResponse.StatusCode -eq 201 -and $product.image_url -like '/storage/*') "$Phase product image upload failed: $($productResponse.Content)"
 
+    $barcodeLookup = Invoke-LoopbackApi 'GET' $Port "/products-barcode/$barcodeTest" $null $token
+    Assert ($barcodeLookup.Status -eq 200 -and $barcodeLookup.Data.id -eq $product.id) "$Phase barcode lookup failed"
+    $unitId = [int]$barcodeLookup.Data.matched_unit.unit_id
+    Assert ($unitId -gt 0) "$Phase unit creation with product failed"
+
     $img = Invoke-WebRequest -Uri "http://127.0.0.1:$Port$($product.image_url)" -NoProxy -UseBasicParsing -TimeoutSec 15
     Assert ($img.StatusCode -eq 200 -and $img.Headers.'Content-Type' -like 'image/*') "$Phase local media serving failed"
 
@@ -219,14 +246,14 @@ function Invoke-PosChecks([int]$Port, [string]$Phase) {
     Assert ($void.Status -eq 200) "$Phase sale void failed: $($void.Content)"
 
     $credit = Invoke-LoopbackApi 'POST' $Port '/sales' @{
-        customer_id = 1
+        customer_id = $customerId
         payment_method = 'credit'
         items = @(@{ product_id = $product.id; unit_id = $unitId; quantity = 1; unit_price = 1000 })
         paid_amount = 0
     } $token
     Assert ($credit.Status -eq 201 -and [int]$credit.Data.due_amount -eq 1000) "$Phase credit sale failed: $($credit.Content)"
 
-    $repayment = Invoke-LoopbackApi 'POST' $Port '/customers/1/payments' @{ amount = 250; method = 'cash' } $token
+    $repayment = Invoke-LoopbackApi 'POST' $Port "/customers/$customerId/payments" @{ amount = 250; method = 'cash' } $token
     Assert ($repayment.Status -eq 201 -or $repayment.Status -eq 200) "$Phase repayment failed: $($repayment.Content)"
 
     Assert (Test-Path $dbFile) "$Phase database file missing"
