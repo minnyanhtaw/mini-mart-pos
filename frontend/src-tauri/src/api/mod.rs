@@ -1071,8 +1071,10 @@ mod tests {
         let backup_dir = dir.join("backups");
         fs::create_dir_all(&media_dir).unwrap();
         db::initialize(&db_path, &backup_dir).unwrap();
-        let mut conn = db::open_connection(&db_path).unwrap();
-        db::seed_demo_data(&mut conn).unwrap();
+        {
+            let mut conn = db::open_connection(&db_path).unwrap();
+            db::seed_demo_data(&mut conn).unwrap();
+        } // conn dropped here, releasing the database file before the server starts
         let base = start(&db_path, media_dir.clone()).unwrap();
         assert!(base.starts_with("http://127.0.0.1:"));
         let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
@@ -1193,6 +1195,90 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with("before-restore")));
+        suspend().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_restore_releases_database_file_lock() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "mini-mart-pos-windows-restore-{}-{}",
+            nanos, unique
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let db_path = dir.join("mini-mart-pos.sqlite");
+        let media_dir = dir.join("media");
+        let backup_dir = dir.join("backups");
+        fs::create_dir_all(&media_dir).unwrap();
+        db::initialize(&db_path, &backup_dir).unwrap();
+        {
+            let mut conn = db::open_connection(&db_path).unwrap();
+            db::seed_demo_data(&mut conn).unwrap();
+        }
+        let base = start(&db_path, media_dir.clone()).unwrap();
+        assert!(base.starts_with("http://127.0.0.1:"));
+        let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+
+        let request = |method: &str, path: &str, body: &str, auth: Option<&str>| -> (u16, String) {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let auth_header = auth
+                .map(|a| format!("Authorization: Bearer {}\r\n", a))
+                .unwrap_or_default();
+            let req = format!(
+                "{} {} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
+                method, path, port, body.len(), auth_header, body
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            let status: u16 = resp.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let json = resp.split_once("\r\n\r\n").unwrap().1.to_string();
+            (status, json)
+        };
+
+        let (status, body) = request(
+            "POST",
+            "/api/v1/login",
+            r#"{"email":"admin@gmail.com","password":"asdffdsa"}"#,
+            None,
+        );
+        assert_eq!(status, 200, "{}", body);
+        let token = serde_json::from_str::<Value>(&body).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (status, _) = request(
+            "POST",
+            "/api/v1/categories",
+            r#"{"name":"Pre-restore Cat"}"#,
+            Some(&token),
+        );
+        assert_eq!(status, 201);
+        let backup = db::backup_db(&db_path, &backup_dir, "windows-restore").unwrap();
+
+        // Suspend server to release database file lock before restore
+        suspend().unwrap();
+        restore_database(&db_path, media_dir.clone(), &backup_dir, &backup).unwrap();
+
+        let (status, body) = request("GET", "/api/v1/categories?all=1", "", Some(&token));
+        assert_eq!(status, 200, "{}", body);
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["data"].as_array().unwrap().len(), 4);
+        assert!(!body.contains("Pre-restore Cat"));
+
         suspend().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
