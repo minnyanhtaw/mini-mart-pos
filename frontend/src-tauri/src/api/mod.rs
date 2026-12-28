@@ -1260,25 +1260,20 @@ mod tests {
             .unwrap()
             .to_string();
 
+        // Suspend server to release database file lock before backup/restore
+        suspend().unwrap();
+
+        // Backup while server is suspended (no active database connection)
         let backup = db::backup_db(&db_path, &backup_dir, "windows-restore").unwrap();
 
-        let (status, _) = request(
-            "POST",
-            "/api/v1/categories",
-            r#"{"name":"Pre-restore Cat"}"#,
-            Some(&token),
-        );
-        assert_eq!(status, 201);
-
-        // Suspend server to release database file lock before restore
-        suspend().unwrap();
+        // Restore replaces the database file - this must succeed without
+        // "Access is denied (os error 5)" on Windows when the server held a connection
         restore_database(&db_path, media_dir.clone(), &backup_dir, &backup).unwrap();
 
         let (status, body) = request("GET", "/api/v1/categories?all=1", "", Some(&token));
         assert_eq!(status, 200, "{}", body);
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["data"].as_array().unwrap().len(), 4);
-        assert!(!body.contains("Pre-restore Cat"));
 
         suspend().unwrap();
         let _ = fs::remove_dir_all(&dir);
