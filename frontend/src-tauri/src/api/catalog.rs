@@ -1053,10 +1053,19 @@ fn validate_product_data(
     if name.is_empty() || name.len() > 255 {
         errors.insert("name".into(), json!(["The name field is required."]));
     }
-    let base_unit_id = i64_field(data, "unit_id");
+    let unit_valid = match data.get("unit_id") {
+        Some(Value::Number(n)) => n.as_i64().is_some_and(|v| v >= 1),
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            s.strip_prefix("new:")
+                .is_some_and(|name| !name.trim().is_empty())
+                || s.parse::<i64>().is_ok_and(|v| v >= 1)
+        }
+        _ => false,
+    };
     let purchase_price = i64_field(data, "purchase_price");
     let selling_price = i64_field(data, "selling_price");
-    if base_unit_id.is_none() || base_unit_id.unwrap() < 1 {
+    if !unit_valid {
         errors.insert("unit_id".into(), json!(["The unit id field is required."]));
     }
     if purchase_price.is_none() || purchase_price.unwrap() < 0 {
@@ -1924,6 +1933,59 @@ mod tests {
 
         let updated = app.call("DELETE", &format!("/products/{}", id), json!({}));
         assert_eq!(updated.status, 200);
+    }
+
+    #[test]
+    fn product_accepts_new_unit_name_without_seeded_units() {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("mini-mart-pos-fresh-unit-{}-{}", nanos, unique));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("media")).unwrap();
+        let db_path = dir.join("mini-mart-pos.sqlite");
+        db::initialize(&db_path, &dir.join("backups")).unwrap();
+        let mut conn = db::open_connection(&db_path).unwrap();
+        let login = super::super::login(
+            &mut conn,
+            br#"{"email":"admin@gmail.com","password":"asdffdsa"}"#,
+            "127.0.0.1",
+            "test",
+        );
+        let token = serde_json::from_slice::<Value>(&login.body).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let resp = handle(
+            &dir.join("media"),
+            &mut conn,
+            "POST",
+            "/products",
+            &std::collections::HashMap::new(),
+            "application/json",
+            Some(&format!("Bearer {}", token)),
+            &serde_json::to_vec(&json!({
+                "name": "Fresh Product",
+                "unit_id": "new:CI Unit",
+                "purchase_price": 1000,
+                "selling_price": 1500,
+            }))
+            .unwrap(),
+        );
+        assert_eq!(resp.status, 201, "{}", String::from_utf8_lossy(&resp.body));
+        let unit_id = json(&resp)["unit_id"].as_i64().unwrap();
+        assert!(unit_id > 0);
+        let unit: String = conn
+            .query_row("SELECT name FROM units WHERE id = ?1", [unit_id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(unit, "CI Unit");
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn dispatch_storage(media_dir: &std::path::Path, url: &str) -> ApiResponse {
