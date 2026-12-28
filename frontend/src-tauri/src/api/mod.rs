@@ -1260,6 +1260,8 @@ mod tests {
             .unwrap()
             .to_string();
 
+        let backup = db::backup_db(&db_path, &backup_dir, "windows-restore").unwrap();
+
         let (status, _) = request(
             "POST",
             "/api/v1/categories",
@@ -1267,7 +1269,6 @@ mod tests {
             Some(&token),
         );
         assert_eq!(status, 201);
-        let backup = db::backup_db(&db_path, &backup_dir, "windows-restore").unwrap();
 
         // Suspend server to release database file lock before restore
         suspend().unwrap();
