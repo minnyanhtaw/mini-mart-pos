@@ -187,7 +187,11 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
     )
     .map_err(|e| e.to_string())?;
     let admin_id: i64 = tx
-        .query_row("SELECT id FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0))
+        .query_row(
+            "SELECT id FROM users WHERE email = 'admin@gmail.com'",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|e| e.to_string())?;
 
     tx.execute(
@@ -351,7 +355,11 @@ pub fn seed_if_empty(conn: &mut Connection) -> Result<bool, String> {
 
 pub fn seed_demo_data(conn: &mut Connection) -> Result<(), String> {
     let admin_id: i64 = conn
-        .query_row("SELECT id FROM users WHERE email = 'admin@gmail.com'", [], |row| row.get(0))
+        .query_row(
+            "SELECT id FROM users WHERE email = 'admin@gmail.com'",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     seed_demo_catalog(&tx, admin_id)?;

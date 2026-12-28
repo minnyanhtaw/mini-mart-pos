@@ -1107,7 +1107,13 @@ mod tests {
             }
             inserted = ids;
         }
-        let expected = vec![inserted[4], inserted[3], inserted[2], inserted[1], inserted[0]];
+        let expected = vec![
+            inserted[4],
+            inserted[3],
+            inserted[2],
+            inserted[1],
+            inserted[0],
+        ];
 
         for path in ["/products?per_page=100", "/inventory?per_page=100"] {
             let list = app.call("GET", path, json!({}));
@@ -1121,7 +1127,11 @@ mod tests {
             assert_eq!(ids, expected, "default order mismatch for {path}");
         }
 
-        let page1 = app.call("GET", "/products?page=1&per_page=2&sort=created_at&dir=desc", json!({}));
+        let page1 = app.call(
+            "GET",
+            "/products?page=1&per_page=2&sort=created_at&dir=desc",
+            json!({}),
+        );
         let page1_ids: Vec<i64> = page1["data"]
             .as_array()
             .unwrap()
@@ -1130,7 +1140,11 @@ mod tests {
             .collect();
         assert_eq!(page1_ids, expected[..2]);
 
-        let page2 = app.call("GET", "/products?page=2&per_page=2&sort=created_at&dir=desc", json!({}));
+        let page2 = app.call(
+            "GET",
+            "/products?page=2&per_page=2&sort=created_at&dir=desc",
+            json!({}),
+        );
         let page2_ids: Vec<i64> = page2["data"]
             .as_array()
             .unwrap()
@@ -1149,7 +1163,11 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["Alpha", "Beta", "Gamma", "TieOne", "TieTwo"]);
 
-        let inventory_name_asc = app.call("GET", "/inventory?sort=name&dir=asc&per_page=100", json!({}));
+        let inventory_name_asc = app.call(
+            "GET",
+            "/inventory?sort=name&dir=asc&per_page=100",
+            json!({}),
+        );
         let inv_names: Vec<&str> = inventory_name_asc["data"]
             .as_array()
             .unwrap()
@@ -1157,6 +1175,9 @@ mod tests {
             .filter(|p| inserted.contains(&p["id"].as_i64().unwrap()))
             .map(|p| p["name"].as_str().unwrap())
             .collect();
-        assert_eq!(inv_names, vec!["Alpha", "Beta", "Gamma", "TieOne", "TieTwo"]);
+        assert_eq!(
+            inv_names,
+            vec!["Alpha", "Beta", "Gamma", "TieOne", "TieTwo"]
+        );
     }
 }

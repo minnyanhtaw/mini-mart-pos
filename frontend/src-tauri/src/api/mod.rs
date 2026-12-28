@@ -3,9 +3,9 @@ use std::fs;
 use std::io::Cursor;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use rand::RngCore;
 use rusqlite::{params, Connection};
@@ -23,15 +23,129 @@ mod sales;
 
 const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 
-static ACTIVE_STATE: OnceLock<Mutex<Option<Arc<ApiState>>>> = OnceLock::new();
+static ACTIVE_SERVER: OnceLock<Mutex<Option<ApiServer>>> = OnceLock::new();
+static HEADLESS_SLOT: OnceLock<Arc<ServerSlot>> = OnceLock::new();
 
-fn active_state_slot() -> &'static Mutex<Option<Arc<ApiState>>> {
-    ACTIVE_STATE.get_or_init(|| Mutex::new(None))
+fn active_server_slot() -> &'static Mutex<Option<ApiServer>> {
+    ACTIVE_SERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn headless_slot() -> &'static Arc<ServerSlot> {
+    HEADLESS_SLOT.get_or_init(ServerSlot::new)
 }
 
 pub struct ApiState {
     conn: Mutex<Connection>,
     media_dir: PathBuf,
+}
+
+struct ServerSlotState {
+    current: Option<Arc<ApiState>>,
+    active_requests: usize,
+}
+
+struct ServerSlot {
+    state: Mutex<ServerSlotState>,
+    idle: Condvar,
+}
+
+impl ServerSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ServerSlotState {
+                current: None,
+                active_requests: 0,
+            }),
+            idle: Condvar::new(),
+        })
+    }
+
+    fn begin_request(&self) -> Option<Arc<ApiState>> {
+        let mut guard = self.state.lock().ok()?;
+        let state = guard.current.as_ref()?.clone();
+        guard.active_requests += 1;
+        Some(state)
+    }
+
+    fn end_request(&self, state: Option<Arc<ApiState>>) {
+        let had_state = state.is_some();
+        drop(state);
+        if !had_state {
+            return;
+        }
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        guard.active_requests -= 1;
+        if guard.active_requests == 0 {
+            self.idle.notify_all();
+        }
+    }
+
+    fn suspend(&self) -> Result<(), String> {
+        let previous = {
+            let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+            guard.current.take()
+        };
+        let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+        while guard.active_requests > 0 {
+            guard = self.idle.wait(guard).map_err(|e| e.to_string())?;
+        }
+        drop(guard);
+        drop(previous);
+        Ok(())
+    }
+
+    fn resume(&self, conn: Connection, media_dir: PathBuf) -> Result<(), String> {
+        let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+        guard.current = Some(Arc::new(ApiState {
+            conn: Mutex::new(conn),
+            media_dir,
+        }));
+        Ok(())
+    }
+}
+
+pub struct ApiServer {
+    slot: Arc<ServerSlot>,
+    server: Arc<Server>,
+    base: String,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl ApiServer {
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    pub fn suspend(&self) -> Result<(), String> {
+        self.slot.suspend()
+    }
+
+    pub fn resume(&self, conn: Connection, media_dir: PathBuf) -> Result<(), String> {
+        self.slot.resume(conn, media_dir)
+    }
+
+    pub fn restore_database(
+        &self,
+        db_path: &Path,
+        media_dir: PathBuf,
+        backup_dir: &Path,
+        backup_path: &Path,
+    ) -> Result<(), String> {
+        restore_database_with(&self.slot, db_path, media_dir, backup_dir, backup_path)
+    }
+}
+
+impl Drop for ApiServer {
+    fn drop(&mut self) {
+        self.server.unblock();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = self.slot.suspend();
+    }
 }
 
 pub struct ApiResponse {
@@ -722,25 +836,20 @@ fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
+pub fn start_isolated(db_path: &Path, media_dir: PathBuf) -> Result<ApiServer, String> {
     let conn = db::open_connection(db_path)?;
-    let state = Arc::new(ApiState {
-        conn: Mutex::new(conn),
-        media_dir,
-    });
-    *active_state_slot().lock().map_err(|e| e.to_string())? = Some(Arc::clone(&state));
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
-        let mut guard = active_state_slot().lock().unwrap();
-        *guard = None;
-        e.to_string()
-    })?;
+    let slot = ServerSlot::new();
+    slot.resume(conn, media_dir)?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let server = Server::from_listener(listener, None).map_err(|e| e.to_string())?;
+    let server = Arc::new(Server::from_listener(listener, None).map_err(|e| e.to_string())?);
     let base = format!("http://127.0.0.1:{}", port);
     diagnostics::log("api", &format!("listening on {}", base));
 
-    thread::spawn(move || {
-        for mut request in server.incoming_requests() {
+    let thread_slot = Arc::clone(&slot);
+    let thread_server = Arc::clone(&server);
+    let thread = thread::spawn(move || {
+        for mut request in thread_server.incoming_requests() {
             let started = Instant::now();
             let method = request.method().as_str().to_string();
             let url = request.url().to_string();
@@ -766,33 +875,31 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
                 .map(|h| h.value.as_str().to_string())
                 .unwrap_or_default();
 
-            let current = active_state_slot()
-                .lock()
-                .ok()
-                .and_then(|guard| guard.as_ref().cloned());
-            let response = if method == "OPTIONS" {
-                ApiResponse {
+            let state = if method == "OPTIONS" {
+                None
+            } else {
+                thread_slot.begin_request()
+            };
+            let response = match state.as_deref() {
+                Some(state) => {
+                    let body = read_body(&mut request).unwrap_or_default();
+                    dispatch(
+                        state,
+                        &method,
+                        &url,
+                        &content_type,
+                        auth.as_deref(),
+                        &body,
+                        &remote_ip,
+                        &user_agent,
+                    )
+                }
+                None if method == "OPTIONS" => ApiResponse {
                     status: 204,
                     content_type: "application/json",
                     body: Vec::new(),
-                }
-            } else {
-                match current {
-                    Some(state) => {
-                        let body = read_body(&mut request).unwrap_or_default();
-                        dispatch(
-                            &state,
-                            &method,
-                            &url,
-                            &content_type,
-                            auth.as_deref(),
-                            &body,
-                            &remote_ip,
-                            &user_agent,
-                        )
-                    }
-                    None => error_response(503, "Database temporarily unavailable."),
-                }
+                },
+                None => error_response(503, "Database temporarily unavailable."),
             };
             let log_path = url.split('?').next().unwrap_or(&url).to_string();
             let status = response.status;
@@ -814,36 +921,40 @@ pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
             );
             let response_to_send = to_tiny_response(response, &request);
             let _ = request.respond(response_to_send);
+            thread_slot.end_request(state);
         }
     });
 
+    Ok(ApiServer {
+        slot,
+        server,
+        base,
+        thread: Some(thread),
+    })
+}
+
+pub fn start(db_path: &Path, media_dir: PathBuf) -> Result<String, String> {
+    let server = start_isolated(db_path, media_dir)?;
+    let base = server.base.clone();
+    let mut guard = active_server_slot().lock().map_err(|e| e.to_string())?;
+    *guard = Some(server);
     Ok(base)
 }
 
 pub fn suspend() -> Result<(), String> {
-    let mut guard = active_state_slot().lock().map_err(|e| e.to_string())?;
-    let previous = guard.take();
-    drop(guard);
-    if let Some(state) = previous {
-        let started = Instant::now();
-        while Arc::strong_count(&state) > 1 && started.elapsed() < Duration::from_secs(5) {
-            thread::sleep(Duration::from_millis(10));
-        }
-        if Arc::strong_count(&state) > 1 {
-            return Err("active API requests did not finish before database restore".into());
-        }
-        drop(state);
+    let guard = active_server_slot().lock().map_err(|e| e.to_string())?;
+    match guard.as_ref() {
+        Some(server) => server.suspend(),
+        None => headless_slot().suspend(),
     }
-    Ok(())
 }
 
 pub fn resume(conn: Connection, media_dir: PathBuf) -> Result<(), String> {
-    let state = Arc::new(ApiState {
-        conn: Mutex::new(conn),
-        media_dir,
-    });
-    *active_state_slot().lock().map_err(|e| e.to_string())? = Some(state);
-    Ok(())
+    let guard = active_server_slot().lock().map_err(|e| e.to_string())?;
+    match guard.as_ref() {
+        Some(server) => server.resume(conn, media_dir),
+        None => headless_slot().resume(conn, media_dir),
+    }
 }
 
 pub fn restore_database(
@@ -852,15 +963,31 @@ pub fn restore_database(
     backup_dir: &Path,
     backup_path: &Path,
 ) -> Result<(), String> {
-    suspend()?;
+    let guard = active_server_slot().lock().map_err(|e| e.to_string())?;
+    let slot = match guard.as_ref() {
+        Some(server) => Arc::clone(&server.slot),
+        None => Arc::clone(headless_slot()),
+    };
+    drop(guard);
+    restore_database_with(&slot, db_path, media_dir, backup_dir, backup_path)
+}
+
+fn restore_database_with(
+    slot: &ServerSlot,
+    db_path: &Path,
+    media_dir: PathBuf,
+    backup_dir: &Path,
+    backup_path: &Path,
+) -> Result<(), String> {
+    slot.suspend()?;
     let result = (|| {
         db::restore_db(backup_path, db_path, backup_dir)?;
         let conn = db::initialize(db_path, backup_dir)?;
-        resume(conn, media_dir.clone())
+        slot.resume(conn, media_dir.clone())
     })();
     if result.is_err() {
         if let Ok(conn) = db::open_connection(db_path) {
-            let _ = resume(conn, media_dir);
+            let _ = slot.resume(conn, media_dir);
         }
     }
     result
@@ -870,7 +997,7 @@ pub fn restore_database(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1075,7 +1202,8 @@ mod tests {
             let mut conn = db::open_connection(&db_path).unwrap();
             db::seed_demo_data(&mut conn).unwrap();
         } // conn dropped here, releasing the database file before the server starts
-        let base = start(&db_path, media_dir.clone()).unwrap();
+        let server = start_isolated(&db_path, media_dir.clone()).unwrap();
+        let base = server.base_url();
         assert!(base.starts_with("http://127.0.0.1:"));
         let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
 
@@ -1184,7 +1312,9 @@ mod tests {
         );
         assert_eq!(status, 201);
 
-        restore_database(&db_path, media_dir.clone(), &backup_dir, &backup).unwrap();
+        server
+            .restore_database(&db_path, media_dir.clone(), &backup_dir, &backup)
+            .unwrap();
         let (status, body) = request("GET", "/api/v1/categories?all=1", "", Some(&token));
         assert_eq!(status, 200, "{}", body);
         let parsed: Value = serde_json::from_str(&body).unwrap();
@@ -1195,7 +1325,7 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with("before-restore")));
-        suspend().unwrap();
+        server.suspend().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1224,9 +1354,14 @@ mod tests {
             let mut conn = db::open_connection(&db_path).unwrap();
             db::seed_demo_data(&mut conn).unwrap();
         }
-        let base = start(&db_path, media_dir.clone()).unwrap();
-        assert!(base.starts_with("http://127.0.0.1:"));
-        let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+        let server = start_isolated(&db_path, media_dir.clone()).unwrap();
+        let port: u16 = server
+            .base_url()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
 
         let request = |method: &str, path: &str, body: &str, auth: Option<&str>| -> (u16, String) {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -1260,22 +1395,153 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // Suspend server to release database file lock before backup/restore
-        suspend().unwrap();
+        server.suspend().unwrap();
 
-        // Backup while server is suspended (no active database connection)
         let backup = db::backup_db(&db_path, &backup_dir, "windows-restore").unwrap();
 
-        // Restore replaces the database file - this must succeed without
-        // "Access is denied (os error 5)" on Windows when the server held a connection
-        restore_database(&db_path, media_dir.clone(), &backup_dir, &backup).unwrap();
+        server
+            .restore_database(&db_path, media_dir.clone(), &backup_dir, &backup)
+            .unwrap();
 
         let (status, body) = request("GET", "/api/v1/categories?all=1", "", Some(&token));
         assert_eq!(status, 200, "{}", body);
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["data"].as_array().unwrap().len(), 4);
 
-        suspend().unwrap();
+        server.suspend().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolated_servers_do_not_share_state_or_database_locks() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let request = |port: u16, method: &str, path: &str, body: &str, auth: Option<&str>| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let auth_header = auth
+                .map(|a| format!("Authorization: Bearer {}\r\n", a))
+                .unwrap_or_default();
+            let req = format!(
+                "{} {} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n{}",
+                method, path, port, body.len(), auth_header, body
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            let status: u16 = resp.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let json = resp.split_once("\r\n\r\n").unwrap().1.to_string();
+            (status, json)
+        };
+
+        let mut dirs = Vec::new();
+        let mut servers = Vec::new();
+        for i in 0..2 {
+            let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir()
+                .join(format!("mini-mart-pos-isolated-{}-{}-{}", nanos, unique, i));
+            let _ = fs::remove_dir_all(&dir);
+            let db_path = dir.join("mini-mart-pos.sqlite");
+            let media_dir = dir.join("media");
+            let backup_dir = dir.join("backups");
+            fs::create_dir_all(&media_dir).unwrap();
+            db::initialize(&db_path, &backup_dir).unwrap();
+            {
+                let mut conn = db::open_connection(&db_path).unwrap();
+                db::seed_demo_data(&mut conn).unwrap();
+            }
+            let server = start_isolated(&db_path, media_dir).unwrap();
+            dirs.push((dir, db_path, backup_dir));
+            servers.push(server);
+        }
+
+        let ports: Vec<u16> = servers
+            .iter()
+            .map(|s| s.base_url().rsplit(':').next().unwrap().parse().unwrap())
+            .collect();
+        assert_ne!(ports[0], ports[1]);
+
+        let mut tokens = Vec::new();
+        for &port in &ports {
+            let (status, body) = request(
+                port,
+                "POST",
+                "/api/v1/login",
+                r#"{"email":"admin@gmail.com","password":"asdffdsa"}"#,
+                None,
+            );
+            assert_eq!(status, 200, "{}", body);
+            tokens.push(
+                serde_json::from_str::<Value>(&body).unwrap()["token"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+
+        for (idx, &port) in ports.iter().enumerate() {
+            let name = format!("Isolated Cat {}", idx);
+            let body = format!("{{\"name\":\"{}\"}}", name);
+            let (status, _) = request(
+                port,
+                "POST",
+                "/api/v1/categories",
+                &body,
+                Some(&tokens[idx]),
+            );
+            assert_eq!(status, 201);
+        }
+
+        let backup = db::backup_db(&dirs[0].1, &dirs[0].2, "isolation").unwrap();
+        for (idx, &port) in ports.iter().enumerate() {
+            let body = format!("{{\"name\":\"After Backup {}\"}}", idx);
+            let (status, _) = request(
+                port,
+                "POST",
+                "/api/v1/categories",
+                &body,
+                Some(&tokens[idx]),
+            );
+            assert_eq!(status, 201);
+        }
+
+        servers[0]
+            .restore_database(&dirs[0].1, dirs[0].0.join("media"), &dirs[0].2, &backup)
+            .unwrap();
+
+        for (idx, &port) in ports.iter().enumerate() {
+            let (status, body) = request(
+                port,
+                "GET",
+                "/api/v1/categories?all=1",
+                "",
+                Some(&tokens[idx]),
+            );
+            assert_eq!(status, 200, "{}", body);
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            let expected = if idx == 0 { 5 } else { 6 };
+            assert_eq!(parsed["data"].as_array().unwrap().len(), expected);
+            assert!(body.contains(&format!("Isolated Cat {}", idx)));
+            if idx == 0 {
+                assert!(!body.contains("After Backup 0"));
+            } else {
+                assert!(body.contains("After Backup 1"));
+            }
+        }
+
+        for server in &servers {
+            server.suspend().unwrap();
+        }
+        drop(servers);
+        for (dir, _, _) in dirs {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
