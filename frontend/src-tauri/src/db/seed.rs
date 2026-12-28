@@ -204,13 +204,21 @@ fn seed_admin_and_permissions(tx: &rusqlite::Transaction) -> Result<i64, String>
         .map_err(|e| e.to_string())?;
     }
 
+    for (key, value) in SETTINGS {
+        tx.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     Ok(admin_id)
 }
 
 fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), String> {
     for (key, value) in SETTINGS {
         tx.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
             params![key, value],
         )
         .map_err(|e| e.to_string())?;
