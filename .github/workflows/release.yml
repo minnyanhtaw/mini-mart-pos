@@ -50,18 +50,6 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Typecheck and lint
-        working-directory: frontend
-        run: npx tsc -b --noEmit && npm run lint
-
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
-      - name: Build Windows installers (NSIS + MSI)
-        working-directory: frontend
-        run: npm run build:tauri -- --bundles nsis,msi
-
       - name: Align versions to release tag
         shell: pwsh
         run: |
@@ -75,12 +63,25 @@ jobs:
           $tauri.version = $ver
           $tauri | ConvertTo-Json -Depth 100 | Set-Content frontend/src-tauri/tauri.conf.json -Encoding UTF8
           $cargo = Get-Content frontend/src-tauri/Cargo.toml -Raw
-          $cargo = [regex]::Replace($cargo, '(?m)^version = "[^"]+"', "version = "$ver"", 1)
+          $replacement = 'version = "' + $ver + '"'
+          $cargo = [regex]::new('(?m)^version = "[^"]+"').Replace($cargo, $replacement, 1)
           Set-Content frontend/src-tauri/Cargo.toml $cargo -Encoding UTF8
           $pkg = Get-Content frontend/package.json -Raw | ConvertFrom-Json
           $pkg.version = $ver
           $pkg | ConvertTo-Json -Depth 100 | Set-Content frontend/package.json -Encoding UTF8
           Write-Host "Aligned versions to $ver from $tag"
+
+      - name: Typecheck and lint
+        working-directory: frontend
+        run: npx tsc -b --noEmit && npm run lint
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Build Windows installers (NSIS + MSI)
+        working-directory: frontend
+        run: npm run build:tauri -- --bundles nsis,msi
 
       - name: Collect Windows artifacts
         id: collect
