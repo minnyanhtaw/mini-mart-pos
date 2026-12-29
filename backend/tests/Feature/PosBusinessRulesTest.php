@@ -50,7 +50,7 @@ class PosBusinessRulesTest extends TestCase
         ])->assertCreated()
             ->assertJsonPath('grand_total', 3200)
             ->assertJsonPath('items.0.unit_id', $carton->id)
-            ->assertJsonPath('items.0.cost_price', 1200);
+            ->assertJsonPath('items.0.cost_price', '1200');
 
         $saleId = $response->json('id');
         $this->assertDatabaseHas('products', ['id' => $product->id, 'stock' => 0]);

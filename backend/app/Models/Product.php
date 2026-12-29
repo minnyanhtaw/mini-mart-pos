@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Casts\DecimalCost;
 use App\Models\Concerns\HasAuditUsers;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -22,7 +23,7 @@ class Product extends Model
     protected function casts(): array
     {
         return [
-            'purchase_price' => 'integer',
+            'purchase_price' => DecimalCost::class,
             'selling_price' => 'integer',
             'wholesale_price' => 'integer',
             'stock' => 'integer',

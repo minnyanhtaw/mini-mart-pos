@@ -3,12 +3,14 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Casts\CostMath;
 use App\Models\Customer;
 use App\Models\CustomerCreditLedger;
 use App\Models\Payment;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use Brick\Math\BigDecimal;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,14 +28,32 @@ class ReportsController extends Controller
         $totalDiscount = (int) (clone $salesQuery)->sum('discount_amount');
         $saleCount = (clone $salesQuery)->count();
 
-        $cogs = (int) SaleItem::query()
+        $cogsDecimal = BigDecimal::zero();
+        SaleItem::query()
             ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
             ->where('sales.status', 'completed')
             ->whereBetween('sales.created_at', [$from, $to])
-            ->selectRaw('COALESCE(SUM(sale_items.cost_price * sale_items.quantity), 0) as cogs')
-            ->value('cogs');
+            ->select('sale_items.cost_price', 'sale_items.quantity')
+            ->orderBy('sale_items.id')
+            ->chunk(1000, function ($items) use (&$cogsDecimal) {
+                foreach ($items as $item) {
+                    $cogsDecimal = $cogsDecimal->plus(CostMath::of($item->cost_price ?? '0')->multipliedBy((int) $item->quantity));
+                }
+            });
+        $cogs = CostMath::money($cogsDecimal);
 
-        $grossProfit = $salesTotal - $cogs;
+        $grossProfit = CostMath::money(BigDecimal::of($salesTotal)->minus(BigDecimal::of($cogs)));
+
+        $inventoryValueDecimal = BigDecimal::zero();
+        Product::query()
+            ->select('purchase_price', 'stock')
+            ->orderBy('id')
+            ->chunk(1000, function ($products) use (&$inventoryValueDecimal) {
+                foreach ($products as $product) {
+                    $inventoryValueDecimal = $inventoryValueDecimal->plus(CostMath::of($product->purchase_price ?? '0')->multipliedBy((int) $product->stock));
+                }
+            });
+        $inventoryValue = CostMath::money($inventoryValueDecimal);
 
         $paymentBreakdown = Payment::query()
             ->where('type', 'sale')
@@ -94,6 +114,7 @@ class ReportsController extends Controller
             'total_discount' => $totalDiscount,
             'cogs' => $cogs,
             'gross_profit' => $grossProfit,
+            'inventory_value' => $inventoryValue,
             'sale_count' => $saleCount,
             'average_sale' => $saleCount > 0 ? (int) round($salesTotal / $saleCount) : 0,
             'payment_breakdown' => $paymentBreakdown,

@@ -2,6 +2,7 @@ mod api;
 mod backup;
 mod db;
 mod diagnostics;
+mod money;
 mod printing;
 mod zoom;
 

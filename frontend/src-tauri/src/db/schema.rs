@@ -309,4 +309,93 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "20261229000001_add_sale_type_to_sales",
         "ALTER TABLE sales ADD COLUMN sale_type TEXT NOT NULL DEFAULT 'retail';",
     ),
+    (
+        "20261229000002_decimal_cost_precision",
+        "CREATE TABLE products_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_by INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            updated_by INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+            brand_id INTEGER NULL REFERENCES brands(id) ON DELETE SET NULL,
+            unit_id INTEGER NOT NULL REFERENCES units(id),
+            name TEXT NOT NULL,
+            sku TEXT NULL UNIQUE,
+            barcode TEXT NULL UNIQUE,
+            image_path TEXT NULL,
+            purchase_price TEXT NOT NULL DEFAULT '0',
+            selling_price INTEGER NOT NULL DEFAULT 0,
+            wholesale_price INTEGER NOT NULL DEFAULT 0,
+            stock INTEGER NOT NULL DEFAULT 0,
+            min_stock INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO products_new (id, created_by, updated_by, category_id, brand_id, unit_id, name, sku, barcode, image_path, purchase_price, selling_price, wholesale_price, stock, min_stock, is_active, created_at, updated_at)
+        SELECT id, created_by, updated_by, category_id, brand_id, unit_id, name, sku, barcode, image_path, CAST(purchase_price AS TEXT), selling_price, wholesale_price, stock, min_stock, is_active, created_at, updated_at FROM products;
+        DROP TABLE products;
+        ALTER TABLE products_new RENAME TO products;
+        CREATE INDEX products_name_barcode_sku_index ON products (name, barcode, sku);
+        CREATE TABLE product_units_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+            conversion_factor INTEGER NOT NULL DEFAULT 1,
+            purchase_price TEXT NULL,
+            selling_price INTEGER NULL,
+            wholesale_price INTEGER NULL,
+            is_purchase_unit INTEGER NOT NULL DEFAULT 0,
+            is_sale_unit INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (product_id, unit_id)
+        );
+        INSERT INTO product_units_new (id, product_id, unit_id, conversion_factor, purchase_price, selling_price, wholesale_price, is_purchase_unit, is_sale_unit, created_at, updated_at)
+        SELECT id, product_id, unit_id, conversion_factor, CASE WHEN purchase_price IS NULL THEN NULL ELSE CAST(purchase_price AS TEXT) END, selling_price, wholesale_price, is_purchase_unit, is_sale_unit, created_at, updated_at FROM product_units;
+        DROP TABLE product_units;
+        ALTER TABLE product_units_new RENAME TO product_units;
+        CREATE TABLE stock_movements_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            unit_id INTEGER NULL REFERENCES units(id) ON DELETE SET NULL,
+            user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            type TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            unit_cost TEXT NULL,
+            conversion_factor INTEGER NULL,
+            purchase_quantity INTEGER NULL,
+            purchase_unit_cost TEXT NULL,
+            total_cost TEXT NULL,
+            reference_type TEXT NULL,
+            reference_id INTEGER NULL,
+            note TEXT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO stock_movements_new (id, product_id, unit_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note, created_at, updated_at)
+        SELECT id, product_id, unit_id, user_id, type, quantity, CASE WHEN unit_cost IS NULL THEN NULL ELSE CAST(unit_cost AS TEXT) END, reference_type, reference_id, note, created_at, updated_at FROM stock_movements;
+        DROP TABLE stock_movements;
+        ALTER TABLE stock_movements_new RENAME TO stock_movements;
+        CREATE INDEX stock_movements_product_type_index ON stock_movements (product_id, type);
+        CREATE INDEX stock_movements_reference_index ON stock_movements (reference_type, reference_id);
+        CREATE TABLE sale_items_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            unit_id INTEGER NULL REFERENCES units(id) ON DELETE SET NULL,
+            quantity INTEGER NOT NULL,
+            unit_price INTEGER NOT NULL,
+            cost_price TEXT NOT NULL DEFAULT '0',
+            discount_amount INTEGER NOT NULL DEFAULT 0,
+            line_total INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO sale_items_new (id, sale_id, product_id, unit_id, quantity, unit_price, cost_price, discount_amount, line_total, created_at, updated_at)
+        SELECT id, sale_id, product_id, unit_id, quantity, unit_price, CAST(cost_price AS TEXT), discount_amount, line_total, created_at, updated_at FROM sale_items;
+        DROP TABLE sale_items;
+        ALTER TABLE sale_items_new RENAME TO sale_items;",
+    ),
 ];
+
+pub const DECIMAL_COST_MIGRATION: &str = "20261229000002_decimal_cost_precision";

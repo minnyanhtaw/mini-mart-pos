@@ -10,14 +10,16 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } f
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
+import { formatMmk } from '@/lib/money'
 
 type Report = {
   from: string
   to: string
   sales_total: number
   total_discount: number
-  cogs: number
-  gross_profit: number
+  cogs: string | number
+  gross_profit: string | number
+  inventory_value?: string | number
   sale_count: number
   average_sale: number
   payment_breakdown: Record<string, string | number>
@@ -30,7 +32,7 @@ type Report = {
   low_stock: { id: number; name: string; stock: string; min_stock: string; unit?: { name: string } | null }[]
 }
 
-const money = (n: number | string) => Number(n).toLocaleString() + ' ကျပ်'
+const money = (n: number | string | null | undefined) => formatMmk(n) + ' ကျပ်'
 
 const dailyConfig: ChartConfig = {
   sales: { label: 'ရောင်းအား', color: 'var(--color-chart-1)' },
@@ -71,6 +73,7 @@ export function ReportsPage() {
     ['အကြွေး ထုတ်ပေးငွေ', money(data.credit_extended)],
     ['အကြွေး ပြန်ဆပ်ငွေ', money(data.collections_total)],
     ['စုစုပေါင်း အကြွေးကျန်', money(data.receivables_total)],
+    ['လက်ကျန် ကုန်ပစ္စည်း တန်ဖိုး', money(data.inventory_value ?? '0')],
   ]
 
   const toDate = new Date(`${data.to}T00:00:00Z`)
