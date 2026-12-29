@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Casts\DecimalCost;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -15,7 +16,7 @@ class ProductUnit extends Model
     {
         return [
             'conversion_factor' => 'integer',
-            'purchase_price' => 'integer',
+            'purchase_price' => DecimalCost::class,
             'selling_price' => 'integer',
             'wholesale_price' => 'integer',
             'is_purchase_unit' => 'boolean',

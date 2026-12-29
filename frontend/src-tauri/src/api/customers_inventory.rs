@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
+
+use crate::money;
 
 use super::catalog::{product_payload, query_json_rows, sql_param};
 use super::{
@@ -540,28 +544,53 @@ fn movement_payload(conn: &Connection, id: i64) -> Option<Value> {
     let rows = query_json_rows(
         conn,
         "SELECT m.*, p.name AS product_name, p.sku AS product_sku, p.stock AS product_stock,
+                p.purchase_price AS product_purchase_price, p.unit_id AS product_base_unit_id,
+                base_u.name AS product_base_unit_name,
                 u.name AS unit_name, us.name AS user_name
          FROM stock_movements m
          LEFT JOIN products p ON p.id = m.product_id
+         LEFT JOIN units base_u ON base_u.id = p.unit_id
          LEFT JOIN units u ON u.id = m.unit_id
          LEFT JOIN users us ON us.id = m.user_id
          WHERE m.id = ?1",
         &[json!(id)],
     );
-    movement_row_to_payload(rows.into_iter().next()?)
+    movement_row_to_payload(conn, rows.into_iter().next()?)
 }
 
-fn movement_row_to_payload(mut row: Value) -> Option<Value> {
+fn movement_row_to_payload(conn: &Connection, mut row: Value) -> Option<Value> {
     let obj = row.as_object_mut()?;
     let product_name = obj.remove("product_name");
     let product_sku = obj.remove("product_sku");
     let product_stock = obj.remove("product_stock");
+    let product_purchase_price = obj.remove("product_purchase_price");
+    let product_base_unit_id = obj.remove("product_base_unit_id");
+    let product_base_unit_name = obj.remove("product_base_unit_name");
     let unit_name = obj.remove("unit_name");
     let user_name = obj.remove("user_name");
     let product_id = obj.get("product_id").cloned().unwrap_or(Value::Null);
     let unit_id = obj.get("unit_id").cloned().unwrap_or(Value::Null);
     let user_id = obj.get("user_id").cloned().unwrap_or(Value::Null);
-    obj.insert("product".into(), product_name.map(|name| json!({"id": product_id, "name": name, "sku": product_sku, "stock": product_stock})).unwrap_or(Value::Null));
+    obj.insert(
+        "product".into(),
+        product_name
+            .map(|name| {
+                let base_unit = product_base_unit_name
+                    .clone()
+                    .map(|n| json!({"id": product_base_unit_id, "name": n}))
+                    .unwrap_or(Value::Null);
+                json!({
+                    "id": product_id,
+                    "name": name,
+                    "sku": product_sku,
+                    "stock": product_stock,
+                    "purchase_price": money::cost_json(&product_purchase_price.unwrap_or(Value::Null)),
+                    "unit_id": product_base_unit_id,
+                    "unit": base_unit,
+                })
+            })
+            .unwrap_or(Value::Null),
+    );
     obj.insert(
         "unit".into(),
         unit_name
@@ -574,6 +603,82 @@ fn movement_row_to_payload(mut row: Value) -> Option<Value> {
             .map(|name| json!({"id": user_id, "name": name}))
             .unwrap_or(Value::Null),
     );
+
+    let base_unit_id = product_base_unit_id.as_ref().and_then(|v| v.as_i64());
+    let is_sale = obj.get("type").and_then(|v| v.as_str()) == Some("sale");
+    let stored_conversion = obj.get("conversion_factor").and_then(|v| v.as_i64());
+    let mut conversion = stored_conversion.unwrap_or(1).max(1);
+    if stored_conversion.is_none() && !is_sale {
+        if let (Some(uid), Some(pid)) = (unit_id.as_i64(), product_id.as_i64()) {
+            if Some(uid) != base_unit_id {
+                conversion = product_conversion_factors(conn, pid)
+                    .get(&uid)
+                    .copied()
+                    .unwrap_or(1)
+                    .max(1);
+            }
+        }
+    }
+    let entry_conversion = if is_sale { 1 } else { conversion };
+    let quantity = obj.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0);
+    let has_stored_pq = obj.get("purchase_quantity").is_some_and(|v| !v.is_null());
+    let purchase_quantity = if has_stored_pq {
+        obj.get("purchase_quantity")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+    } else if is_sale {
+        quantity
+    } else {
+        money::entry_quantity(quantity, conversion)
+    };
+    let unit_cost_str = obj
+        .get("unit_cost")
+        .and_then(money::decimal_from_value)
+        .map(money::quant_cost);
+    obj.insert(
+        "unit_cost".into(),
+        unit_cost_str
+            .as_ref()
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+
+    let stored_puc = obj
+        .get("purchase_unit_cost")
+        .and_then(money::canonical_cost_string);
+    let purchase_unit_cost_str = stored_puc.or_else(|| {
+        unit_cost_str.as_ref().map(|uc| {
+            if is_sale {
+                uc.clone()
+            } else {
+                money::multiply_factor(Decimal::from_str(uc).unwrap_or(Decimal::ZERO), conversion)
+            }
+        })
+    });
+    let has_stored_tc = obj.get("total_cost").is_some_and(|v| !v.is_null());
+    let total_cost_str = if has_stored_tc {
+        obj.get("total_cost")
+            .and_then(money::decimal_from_value)
+            .map(money::money)
+    } else {
+        purchase_unit_cost_str
+            .as_ref()
+            .map(|puc| money::total_cost(purchase_quantity, puc))
+    };
+
+    obj.insert("entry_conversion".into(), json!(entry_conversion));
+    obj.insert("purchase_quantity".into(), json!(purchase_quantity));
+    obj.insert(
+        "purchase_unit_cost".into(),
+        purchase_unit_cost_str
+            .map(|s| json!(s))
+            .unwrap_or(Value::Null),
+    );
+    obj.insert(
+        "total_cost".into(),
+        total_cost_str.map(|s| json!(s)).unwrap_or(Value::Null),
+    );
+
     Some(row)
 }
 
@@ -616,9 +721,12 @@ fn stock_movements_index(conn: &Connection, query: &HashMap<String, String>) -> 
     paged_params.push(json!(offset));
     let sql = format!(
         "SELECT m.*, p.name AS product_name, p.sku AS product_sku, p.stock AS product_stock,
+                p.purchase_price AS product_purchase_price, p.unit_id AS product_base_unit_id,
+                base_u.name AS product_base_unit_name,
                 u.name AS unit_name, us.name AS user_name
          FROM stock_movements m
          LEFT JOIN products p ON p.id = m.product_id
+         LEFT JOIN units base_u ON base_u.id = p.unit_id
          LEFT JOIN units u ON u.id = m.unit_id
          LEFT JOIN users us ON us.id = m.user_id
          {} ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?",
@@ -626,7 +734,7 @@ fn stock_movements_index(conn: &Connection, query: &HashMap<String, String>) -> 
     );
     let items = query_json_rows(conn, &sql, &paged_params)
         .into_iter()
-        .filter_map(movement_row_to_payload)
+        .filter_map(|row| movement_row_to_payload(conn, row))
         .collect::<Vec<Value>>();
     json_response(200, paginate_response(items, total, page, per_page))
 }
@@ -660,6 +768,19 @@ fn inventory_adjust(
             json!(["The quantity field is required."]),
         );
     }
+    let unit_cost_input = match data.get("unit_cost").filter(|v| !v.is_null()) {
+        Some(v) => match money::parse_cost_value(v) {
+            Some(d) => Some(d),
+            None => {
+                errors.insert(
+                    "unit_cost".into(),
+                    json!(["The unit cost field must be a number with up to 10 decimal places and at least 0."]),
+                );
+                None
+            }
+        },
+        None => None,
+    };
     if !errors.is_empty() {
         return validation_response(errors);
     }
@@ -697,24 +818,19 @@ fn inventory_adjust(
         }
     };
     let base_quantity = quantity * conversion;
-    let base_factor: i64 = tx
-        .query_row(
-            "SELECT COALESCE(base_value, 1) FROM units WHERE id = ?1",
-            [base_unit_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(1)
-        .max(1);
-    let default_cost: i64 = tx
-        .query_row(
-            "SELECT unit_cost FROM stock_movements WHERE product_id = ?1 ORDER BY id DESC LIMIT 1",
-            [product_id],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()
-        .unwrap_or(None)
-        .flatten()
-        .unwrap_or_else(|| product["purchase_price"].as_i64().unwrap_or(0) * base_factor);
+    let current_base_cost =
+        money::decimal_from_value(&product["purchase_price"]).unwrap_or(Decimal::ZERO);
+    let base_cost_str = match unit_cost_input {
+        Some(v) => money::divide(v, conversion),
+        None => money::quant_cost(current_base_cost),
+    };
+    let base_cost_dec = Decimal::from_str(&base_cost_str).unwrap_or(Decimal::ZERO);
+    let purchase_unit_cost_str = match unit_cost_input {
+        Some(v) => money::quant_cost(v),
+        None => money::multiply_factor(current_base_cost, conversion),
+    };
+    let purchase_quantity = if kind == "out" { -quantity } else { quantity };
+    let total_cost_str = money::total_cost(purchase_quantity, &purchase_unit_cost_str);
     let delta = if kind == "out" {
         -base_quantity
     } else {
@@ -740,15 +856,54 @@ fn inventory_adjust(
     ) {
         return error_response(500, &e.to_string());
     }
-    let unit_cost = match i64_field(&data, "unit_cost") {
-        Some(v) => div_round(v, conversion),
-        None => default_cost,
-    };
+    if delta > 0 {
+        if let Some(paid_unit_cost) = unit_cost_input {
+            if let Err(e) = tx.execute(
+                "UPDATE products SET purchase_price = ?1, updated_at = datetime('now') WHERE id = ?2",
+                params![base_cost_str, product_id],
+            ) {
+                return error_response(500, &e.to_string());
+            }
+            let product_unit_rows = query_json_rows(
+                &tx,
+                "SELECT id, unit_id FROM product_units WHERE product_id = ?1 ORDER BY id",
+                &[json!(product_id)],
+            );
+            for pu in product_unit_rows {
+                let pu_id = pu["id"].as_i64().unwrap_or(0);
+                let pu_unit_id = pu["unit_id"].as_i64().unwrap_or(0);
+                let factor = factors.get(&pu_unit_id).copied().unwrap_or(1).max(1);
+                let pu_price = if pu_unit_id == unit_id {
+                    money::quant_cost(paid_unit_cost)
+                } else {
+                    money::multiply_factor(base_cost_dec, factor)
+                };
+                if let Err(e) = tx.execute(
+                    "UPDATE product_units SET purchase_price = ?1, updated_at = datetime('now') WHERE id = ?2",
+                    params![pu_price, pu_id],
+                ) {
+                    return error_response(500, &e.to_string());
+                }
+            }
+        }
+    }
     let note = nullable_str(&data, "note");
     if let Err(e) = tx.execute(
-        "INSERT INTO stock_movements (product_id, unit_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'App\\Models\\Product', ?1, ?7)",
-        params![product_id, unit_id, user.id, kind, delta, unit_cost, note],
+        "INSERT INTO stock_movements (product_id, unit_id, user_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, reference_type, reference_id, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'App\\Models\\Product', ?1, ?11)",
+        params![
+            product_id,
+            unit_id,
+            user.id,
+            kind,
+            delta,
+            base_cost_str,
+            conversion,
+            purchase_quantity,
+            purchase_unit_cost_str,
+            total_cost_str,
+            note
+        ],
     ) {
         return error_response(500, &e.to_string());
     }
@@ -782,17 +937,6 @@ pub(super) fn product_conversion_factors(conn: &Connection, product_id: i64) -> 
         }
     }
     factors
-}
-
-fn div_round(a: i64, b: i64) -> i64 {
-    if b <= 0 {
-        return a;
-    }
-    if a >= 0 {
-        (a + b / 2) / b
-    } else {
-        -((-a + b / 2) / b)
-    }
 }
 
 fn str_field<'a>(data: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -896,6 +1040,502 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    fn insert_unit(app: &TestApp, name: &str, base_value: i64) -> i64 {
+        let conn = app.state.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO units (name, base_value) VALUES (?1, ?2)",
+            rusqlite::params![name, base_value],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn unit_purchase_price(product: &Value, unit_id: i64) -> Value {
+        product["product_units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["unit_id"].as_i64() == Some(unit_id))
+            .unwrap()["purchase_price"]
+            .clone()
+    }
+
+    fn report_totals(app: &TestApp) -> (i64, rust_decimal::Decimal) {
+        use std::str::FromStr;
+        let summary = app.call("GET", "/reports/summary", json!({}));
+        let sales_total = summary["sales_total"].as_i64().unwrap();
+        let cogs = rust_decimal::Decimal::from_str(summary["cogs"].as_str().unwrap()).unwrap();
+        let gross =
+            rust_decimal::Decimal::from_str(summary["gross_profit"].as_str().unwrap()).unwrap();
+        assert_eq!(gross, rust_decimal::Decimal::from(sales_total) - cogs);
+        (sales_total, cogs)
+    }
+
+    #[test]
+    fn restock_in_card_updates_current_cost_and_preserves_prior_purchase_and_sale_records() {
+        let app = TestApp::new();
+        let bottle = insert_unit(&app, "ပုလင်း", 1);
+        let card = insert_unit(&app, "ကတ်", 5);
+        let (sales_before, cogs_before) = report_totals(&app);
+
+        let created = app.call(
+            "POST",
+            "/products",
+            json!({
+                "unit_id": bottle, "name": "ပြန်လည် ဝယ်ယူရေသန့်ချိုက်", "purchase_price": 5000,
+                "selling_price": 1500, "restock_unit_id": card, "restock_quantity": 2,
+                "restock_cost": 5000, "is_active": true,
+                "product_units": [{ "unit_id": card, "conversion_factor": 5, "selling_price": 7000 }]
+            }),
+        );
+        assert_eq!(created["purchase_price"], "1000");
+        assert_eq!(created["stock"], 10);
+        let pid = created["id"].as_i64().unwrap();
+
+        let (opening_id, opening_cost, opening_qty) = {
+            let conn = app.state.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT id, unit_cost, quantity FROM stock_movements WHERE product_id = ?1 AND type = 'opening'",
+                [pid],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!((opening_cost.as_str(), opening_qty), ("1000", 10));
+
+        let movements_before_restock = app.call(
+            "GET",
+            &format!("/stock-movements?product_id={}", pid),
+            json!({}),
+        );
+        let opening_row = movements_before_restock["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_i64() == Some(opening_id))
+            .unwrap();
+        assert_eq!(opening_row["purchase_unit_cost"], "5000");
+        assert_eq!(opening_row["purchase_quantity"], 2);
+        assert_eq!(opening_row["entry_conversion"], 5);
+
+        let sale1 = app.call(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash", "paid_amount": 3000, "sale_type": "retail",
+                "items": [{ "product_id": pid, "unit_id": bottle, "quantity": 2, "unit_price": 1500 }]
+            }),
+        );
+        assert_eq!(sale1["grand_total"], 3000);
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let cost: String = conn
+                .query_row(
+                    "SELECT cost_price FROM sale_items WHERE sale_id = ?1",
+                    [sale1["id"].as_i64().unwrap()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cost, "1000");
+        }
+
+        let restock = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": card, "type": "in", "quantity": 3, "unit_cost": 6000 }),
+        );
+        assert_eq!(restock["quantity"], 15);
+        assert_eq!(restock["unit_cost"], "1200");
+        assert_eq!(restock["purchase_unit_cost"], "6000");
+        assert_eq!(restock["total_cost"], "18000");
+        assert_eq!(restock["purchase_quantity"], 3);
+        assert_eq!(restock["entry_conversion"], 5);
+        assert_eq!(restock["product"]["stock"], 23);
+        assert_eq!(restock["product"]["purchase_price"], "1200");
+
+        let fresh_product = app.call("GET", &format!("/products/{}", pid), json!({}));
+        assert_eq!(fresh_product["purchase_price"], "1200");
+        assert_eq!(unit_purchase_price(&fresh_product, card), json!("6000"));
+
+        let after_restock_movements = app.call(
+            "GET",
+            &format!("/stock-movements?product_id={}", pid),
+            json!({}),
+        );
+        let opening_after = after_restock_movements["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"].as_i64() == Some(opening_id))
+            .unwrap();
+        assert_eq!(opening_after["unit_cost"], "1000");
+        assert_eq!(opening_after["quantity"], 10);
+        assert_eq!(opening_after["purchase_unit_cost"], "5000");
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let (db_cost, db_qty): (String, i64) = conn
+                .query_row(
+                    "SELECT unit_cost, quantity FROM stock_movements WHERE id = ?1",
+                    [opening_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((db_cost.as_str(), db_qty), ("1000", 10));
+        }
+
+        app.call(
+            "PATCH",
+            &format!("/products/{}/prices", pid),
+            json!({ "selling_price": 1600 }),
+        );
+        let after_price_update = app.call("GET", &format!("/products/{}", pid), json!({}));
+        assert_eq!(after_price_update["purchase_price"], "1200");
+        assert_eq!(
+            unit_purchase_price(&after_price_update, card),
+            json!("6000")
+        );
+
+        app.call(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash", "paid_amount": 1600, "sale_type": "retail",
+                "items": [{ "product_id": pid, "unit_id": bottle, "quantity": 1, "unit_price": 1600 }]
+            }),
+        );
+        app.call(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash", "paid_amount": 7500, "sale_type": "retail",
+                "items": [{ "product_id": pid, "unit_id": card, "quantity": 1, "unit_price": 7500 }]
+            }),
+        );
+
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT quantity, cost_price FROM sale_items WHERE product_id = ?1 ORDER BY id",
+                )
+                .unwrap();
+            let rows: Vec<(i64, String)> = stmt
+                .query_map([pid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert_eq!(
+                rows,
+                vec![
+                    (2, "1000".to_string()),
+                    (1, "1200".to_string()),
+                    (1, "6000".to_string())
+                ]
+            );
+            let stock: i64 = conn
+                .query_row("SELECT stock FROM products WHERE id = ?1", [pid], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(stock, 17);
+        }
+
+        let (sales_after, cogs_after) = report_totals(&app);
+        assert_eq!(
+            cogs_after - cogs_before,
+            rust_decimal::Decimal::from(2 * 1000 + 1200 + 6000)
+        );
+        assert_eq!(sales_after - sales_before, 3000 + 1600 + 7500);
+    }
+
+    #[test]
+    fn chained_units_default_cost_and_product_edit_keep_costs_consistent() {
+        let app = TestApp::new();
+        let bottle = insert_unit(&app, "ပုလင်း", 1);
+        let sleeve = insert_unit(&app, "ဖာကတ်", 5);
+        let card = insert_unit(&app, "ကတ်", 20);
+
+        let created = app.call(
+            "POST",
+            "/products",
+            json!({
+                "unit_id": bottle, "name": "မန်ကျည်းဖျော်ရည်", "purchase_price": 500, "selling_price": 600,
+                "restock_unit_id": card, "restock_quantity": 1, "restock_cost": 10000, "is_active": true,
+                "product_units": [
+                    { "unit_id": sleeve, "conversion_factor": 5, "selling_price": 3000 },
+                    { "unit_id": card, "conversion_factor": 4, "selling_price": 12000 }
+                ]
+            }),
+        );
+        assert_eq!(created["purchase_price"], "500");
+        assert_eq!(created["stock"], 20);
+        let pid = created["id"].as_i64().unwrap();
+
+        app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": card, "type": "in", "quantity": 2, "unit_cost": 25000 }),
+        );
+        let synced = app.call("GET", &format!("/products/{}", pid), json!({}));
+        assert_eq!(synced["purchase_price"], "1250");
+        assert_eq!(unit_purchase_price(&synced, sleeve), json!("6250"));
+        assert_eq!(unit_purchase_price(&synced, card), json!("25000"));
+
+        app.call(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash", "paid_amount": 3000, "sale_type": "retail",
+                "items": [{ "product_id": pid, "unit_id": sleeve, "quantity": 1, "unit_price": 3000 }]
+            }),
+        );
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let cost: String = conn
+                .query_row(
+                    "SELECT cost_price FROM sale_items WHERE product_id = ?1 ORDER BY id DESC LIMIT 1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cost, "6250");
+            let latest_movement_cost: String = conn
+                .query_row(
+                    "SELECT unit_cost FROM stock_movements WHERE product_id = ?1 ORDER BY id DESC LIMIT 1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(latest_movement_cost, "6250");
+        }
+
+        let default_in = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "type": "in", "quantity": 2 }),
+        );
+        assert_eq!(default_in["unit_cost"], "1250");
+        assert_eq!(default_in["quantity"], 2);
+
+        let default_card_in = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": card, "type": "in", "quantity": 1 }),
+        );
+        assert_eq!(default_card_in["unit_cost"], "1250");
+        assert_eq!(default_card_in["purchase_unit_cost"], "25000");
+
+        let movements_before_edit: i64 = {
+            let conn = app.state.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM stock_movements WHERE product_id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let edited = app.call(
+            "PUT",
+            &format!("/products/{}", pid),
+            json!({
+                "unit_id": bottle, "name": "မန်ကျည်းဖျော်ရည် အသစ်", "purchase_price": 1250, "selling_price": 650,
+                "stock": 999, "is_active": true,
+                "product_units": [
+                    { "unit_id": sleeve, "conversion_factor": 5, "selling_price": 3200 },
+                    { "unit_id": card, "conversion_factor": 4, "selling_price": 13000 }
+                ]
+            }),
+        );
+        assert_eq!(edited["purchase_price"], "1250");
+        assert_eq!(edited["stock"], 77);
+
+        app.call(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash", "paid_amount": 3200, "sale_type": "retail",
+                "items": [{ "product_id": pid, "unit_id": sleeve, "quantity": 1, "unit_price": 3200 }]
+            }),
+        );
+        {
+            let conn = app.state.conn.lock().unwrap();
+            let cost: String = conn
+                .query_row(
+                    "SELECT cost_price FROM sale_items WHERE product_id = ?1 ORDER BY id DESC LIMIT 1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cost, "6250");
+            let movements_after_edit: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM stock_movements WHERE product_id = ?1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(movements_after_edit, movements_before_edit + 1);
+        }
+    }
+
+    #[test]
+    fn rounding_out_and_invalid_adjustments_preserve_cost_and_stock_rules() {
+        let app = TestApp::new();
+        let bottle = insert_unit(&app, "ပုလင်း", 1);
+        let pack = insert_unit(&app, "အထုပ်", 3);
+        let foreign_unit = insert_unit(&app, "ဗီး", 1);
+
+        let created = app.call(
+            "POST",
+            "/products",
+            json!({
+                "unit_id": bottle, "name": "ဘီးစက္ဌတ်", "purchase_price": 100, "selling_price": 200,
+                "stock": 30, "is_active": true,
+                "product_units": [{ "unit_id": pack, "conversion_factor": 3, "purchase_price": 300, "selling_price": 600 }]
+            }),
+        );
+        assert_eq!(created["product_units"][0]["purchase_price"], "300");
+        let pid = created["id"].as_i64().unwrap();
+
+        let r1 = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": pack, "type": "in", "quantity": 1, "unit_cost": 1000 }),
+        );
+        assert_eq!(r1["unit_cost"], "333.3333333333");
+        assert_eq!(r1["purchase_unit_cost"], "1000");
+        assert_eq!(r1["product"]["purchase_price"], "333.3333333333");
+        assert_eq!(
+            unit_purchase_price(
+                &app.call("GET", &format!("/products/{}", pid), json!({})),
+                pack
+            ),
+            json!("1000")
+        );
+
+        let r2 = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": pack, "type": "in", "quantity": 1, "unit_cost": 1001 }),
+        );
+        assert_eq!(r2["unit_cost"], "333.6666666667");
+        assert_eq!(
+            unit_purchase_price(
+                &app.call("GET", &format!("/products/{}", pid), json!({})),
+                pack
+            ),
+            json!("1001")
+        );
+
+        let out_movement = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "unit_id": pack, "type": "out", "quantity": 2, "unit_cost": 99999 }),
+        );
+        assert_eq!(out_movement["unit_cost"], "33333");
+        assert_eq!(out_movement["purchase_unit_cost"], "99999");
+        assert_eq!(out_movement["purchase_quantity"], -2);
+        assert_eq!(out_movement["total_cost"], "-199998");
+        assert_eq!(out_movement["product"]["purchase_price"], "333.6666666667");
+        assert_eq!(
+            unit_purchase_price(&out_movement_product(&app, pid), pack),
+            json!("1001")
+        );
+
+        let opening_adj = app.call(
+            "POST",
+            "/inventory/adjustments",
+            json!({ "product_id": pid, "type": "opening", "quantity": 1, "unit_cost": 601 }),
+        );
+        assert_eq!(opening_adj["unit_cost"], "601");
+        assert_eq!(opening_adj["product"]["purchase_price"], "601");
+
+        let state_before = product_cost_stock_and_movements(&app, pid);
+        for bad_cost in [
+            json!(-5),
+            json!(-0.5),
+            json!("1.12345678901"),
+            json!("abc"),
+            json!("1e-3"),
+            json!(true),
+        ] {
+            assert_eq!(
+                app.status(
+                    "POST",
+                    "/inventory/adjustments",
+                    json!({ "product_id": pid, "type": "in", "quantity": 1, "unit_cost": bad_cost }),
+                ),
+                422
+            );
+        }
+        assert_eq!(
+            app.status(
+                "POST",
+                "/inventory/adjustments",
+                json!({ "product_id": pid, "unit_id": foreign_unit, "type": "in", "quantity": 1, "unit_cost": 500 }),
+            ),
+            422
+        );
+        assert_eq!(
+            app.status(
+                "POST",
+                "/inventory/adjustments",
+                json!({ "product_id": pid, "unit_id": pack, "type": "out", "quantity": 999, "unit_cost": 500 }),
+            ),
+            422
+        );
+
+        let resp = dispatch(
+            &app.state,
+            "POST",
+            "/api/v1/inventory/adjustments",
+            "application/json",
+            None,
+            br#"{"product_id":1,"type":"in","quantity":1,"unit_cost":500}"#,
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(resp.status, 401);
+
+        assert_eq!(product_cost_stock_and_movements(&app, pid), state_before);
+
+        for valid_cost in [json!(100.5), json!("100.5")] {
+            assert_eq!(
+                app.status(
+                    "POST",
+                    "/inventory/adjustments",
+                    json!({ "product_id": pid, "type": "in", "quantity": 1, "unit_cost": valid_cost }),
+                ),
+                201
+            );
+        }
+        let after_decimals = app.call("GET", &format!("/products/{}", pid), json!({}));
+        assert_eq!(after_decimals["purchase_price"], "100.5");
+    }
+
+    fn out_movement_product(app: &TestApp, pid: i64) -> Value {
+        app.call("GET", &format!("/products/{}", pid), json!({}))
+    }
+
+    fn product_cost_stock_and_movements(app: &TestApp, pid: i64) -> (String, i64, i64) {
+        let conn = app.state.conn.lock().unwrap();
+        let (cost, stock): (String, i64) = conn
+            .query_row(
+                "SELECT purchase_price, stock FROM products WHERE id = ?1",
+                [pid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements WHERE product_id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (cost, stock, count)
     }
 
     #[test]
@@ -1047,7 +1687,7 @@ mod tests {
             }),
         );
         assert_eq!(movement["quantity"], 2 * conversion);
-        assert_eq!(movement["unit_cost"], 100);
+        assert_eq!(movement["unit_cost"], "100");
         assert_eq!(movement["product"]["stock"], start_stock + 2 * conversion);
 
         let insufficient = app.call(

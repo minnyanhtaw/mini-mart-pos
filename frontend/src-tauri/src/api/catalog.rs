@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::str::FromStr;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
+
+use crate::money;
 
 use super::{
     authenticate, bool_param, error_response, i64_field, i64_param, json_response,
@@ -701,6 +705,8 @@ pub(super) fn product_payload(
     .into_iter()
     .map(|mut row| {
         if let Some(map) = row.as_object_mut() {
+            let pp = money::cost_json(map.get("purchase_price").unwrap_or(&Value::Null));
+            map.insert("purchase_price".into(), pp);
             map.insert(
                 "is_purchase_unit".into(),
                 json!(map["is_purchase_unit"].as_i64().unwrap_or(0) != 0),
@@ -737,6 +743,8 @@ pub(super) fn product_payload(
         },
     );
     obj.insert("is_active".into(), json!(is_active));
+    let purchase_price_json = money::cost_json(obj.get("purchase_price").unwrap_or(&Value::Null));
+    obj.insert("purchase_price".into(), purchase_price_json);
     if full {
         obj.insert("category".into(), json!(category));
         obj.insert("brand".into(), json!(brand));
@@ -1084,12 +1092,12 @@ fn validate_product_data(
         }
         _ => false,
     };
-    let purchase_price = i64_field(data, "purchase_price");
+    let purchase_price = data.get("purchase_price").and_then(money::parse_cost_value);
     let selling_price = i64_field(data, "selling_price");
     if !unit_valid {
         errors.insert("unit_id".into(), json!(["The unit id field is required."]));
     }
-    if purchase_price.is_none() || purchase_price.unwrap() < 0 {
+    if purchase_price.is_none() {
         errors.insert(
             "purchase_price".into(),
             json!(["The purchase price field is required."]),
@@ -1101,13 +1109,15 @@ fn validate_product_data(
             json!(["The selling price field is required."]),
         );
     }
-    for key in [
-        "wholesale_price",
-        "stock",
-        "min_stock",
-        "restock_cost",
-        "restock_quantity",
-    ] {
+    if let Some(v) = data.get("restock_cost").filter(|v| !v.is_null()) {
+        if money::parse_cost_value(v).is_none() {
+            errors.insert(
+                "restock_cost".into(),
+                json!(["The restock cost field must be a number with up to 10 decimal places and at least 0."]),
+            );
+        }
+    }
+    for key in ["wholesale_price", "stock", "min_stock", "restock_quantity"] {
         if let Some(v) = i64_field(data, key) {
             if v < 0 {
                 errors.insert(
@@ -1162,6 +1172,15 @@ fn validate_product_data(
         };
         if let Some(message) = message {
             errors.insert(key, json!([message]));
+        }
+        if let Some(v) = unit.get("purchase_price").filter(|v| !v.is_null()) {
+            if money::parse_cost_value(v).is_none() {
+                let pu_key = format!("product_units.{}.purchase_price", idx);
+                errors.insert(
+                    pu_key,
+                    json!([format!("The product_units.{}.purchase_price field must be a number with up to 10 decimal places and at least 0.", idx)]),
+                );
+            }
         }
     }
     let mut codes: HashSet<String> = HashSet::new();
@@ -1275,6 +1294,7 @@ fn sync_product_units(
     base_unit_id: i64,
     unit_ids: &[i64],
     units: &[Map<String, Value>],
+    unit_purchase_prices: &[Option<String>],
 ) -> Result<(), String> {
     conn.execute(
         "DELETE FROM product_units WHERE product_id = ?1",
@@ -1283,7 +1303,7 @@ fn sync_product_units(
     .map_err(|e| e.to_string())?;
     let mut seen = HashSet::new();
     seen.insert(base_unit_id);
-    for (unit_id, unit) in unit_ids.iter().zip(units.iter()) {
+    for (idx, (unit_id, unit)) in unit_ids.iter().zip(units.iter()).enumerate() {
         if !seen.insert(*unit_id) {
             continue;
         }
@@ -1294,7 +1314,7 @@ fn sync_product_units(
                 product_id,
                 unit_id,
                 i64_field(unit, "conversion_factor").unwrap_or(1),
-                i64_field(unit, "purchase_price"),
+                unit_purchase_prices.get(idx).cloned().unwrap_or(None),
                 i64_field(unit, "selling_price"),
                 i64_field(unit, "wholesale_price"),
             ],
@@ -1391,11 +1411,37 @@ fn products_store(
                     None => return validation_error("restock_unit_id", "ဝယ်သည့်ယူနစ် မမှန်ပါ"),
                 }
             };
-            let mut purchase_price = i64_field(&data, "purchase_price").unwrap_or(0);
+            let mut purchase_price = data
+                .get("purchase_price")
+                .and_then(money::parse_cost_value)
+                .map(money::quant_cost)
+                .unwrap_or_else(|| "0".to_string());
+            let restock_cost_dec = data.get("restock_cost").and_then(money::parse_cost_value);
             let base_cost_overridden = bool_value(&data, "base_cost_overridden", false);
-            if let Some(restock_cost) = i64_field(&data, "restock_cost") {
-                if !base_cost_overridden {
-                    purchase_price = (restock_cost + conversion / 2) / conversion;
+            let mut unit_purchase_prices: Vec<Option<String>> = units
+                .iter()
+                .map(|u| {
+                    u.get("purchase_price")
+                        .and_then(money::parse_cost_value)
+                        .map(money::quant_cost)
+                })
+                .collect();
+            if let Some(restock_cost) = restock_cost_dec.filter(|_| !base_cost_overridden) {
+                purchase_price = money::divide(restock_cost, conversion);
+                let restock_cost_str = money::quant_cost(restock_cost);
+                let base_price_dec = Decimal::from_str(&purchase_price).unwrap_or(Decimal::ZERO);
+                for (i, unit) in units.iter().enumerate() {
+                    let has_explicit_price =
+                        unit.get("purchase_price").is_some_and(|v| !v.is_null());
+                    if !has_explicit_price {
+                        let uid = unit_ids[i];
+                        unit_purchase_prices[i] = Some(if uid == restock_unit_id {
+                            restock_cost_str.clone()
+                        } else {
+                            let factor = factors.get(&uid).copied().unwrap_or(1).max(1);
+                            money::multiply_factor(base_price_dec, factor)
+                        });
+                    }
                 }
             }
             let mut stock = i64_field(&data, "stock").unwrap_or(0);
@@ -1436,7 +1482,14 @@ fn products_store(
                 return error_response(422, &e.to_string());
             }
             let product_id = tx.last_insert_rowid();
-            if let Err(e) = sync_product_units(&tx, product_id, base_unit_id, &unit_ids, &units) {
+            if let Err(e) = sync_product_units(
+                &tx,
+                product_id,
+                base_unit_id,
+                &unit_ids,
+                &units,
+                &unit_purchase_prices,
+            ) {
                 return error_response(500, &e);
             }
             let extra = json_string_array(&data, "barcodes");
@@ -1462,10 +1515,33 @@ fn products_store(
                 } else {
                     "Opening stock".to_string()
                 };
+                let opening_purchase_quantity =
+                    restock_qty.unwrap_or_else(|| money::entry_quantity(stock, conversion));
+                let opening_purchase_unit_cost =
+                    match restock_cost_dec.filter(|_| !base_cost_overridden) {
+                        Some(rc) => money::quant_cost(rc),
+                        None => money::multiply_factor(
+                            Decimal::from_str(&purchase_price).unwrap_or(Decimal::ZERO),
+                            conversion,
+                        ),
+                    };
+                let opening_total_cost =
+                    money::total_cost(opening_purchase_quantity, &opening_purchase_unit_cost);
                 if let Err(e) = tx.execute(
-                    "INSERT INTO stock_movements (product_id, unit_id, user_id, type, quantity, unit_cost, note)
-                     VALUES (?1, ?2, ?3, 'opening', ?4, ?5, ?6)",
-                    params![product_id, restock_unit_id, user.id, stock, purchase_price, note],
+                    "INSERT INTO stock_movements (product_id, unit_id, user_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, note)
+                     VALUES (?1, ?2, ?3, 'opening', ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        product_id,
+                        restock_unit_id,
+                        user.id,
+                        stock,
+                        purchase_price,
+                        conversion,
+                        opening_purchase_quantity,
+                        opening_purchase_unit_cost,
+                        opening_total_cost,
+                        note
+                    ],
                 ) {
                     return error_response(500, &e.to_string());
                 }
@@ -1531,6 +1607,19 @@ fn products_update(
         Ok(t) => t,
         Err(e) => return error_response(500, &e.to_string()),
     };
+    let update_purchase_price = money::quant_cost(
+        data.get("purchase_price")
+            .and_then(money::parse_cost_value)
+            .unwrap_or(Decimal::ZERO),
+    );
+    let unit_purchase_prices: Vec<Option<String>> = units
+        .iter()
+        .map(|u| {
+            u.get("purchase_price")
+                .and_then(money::parse_cost_value)
+                .map(money::quant_cost)
+        })
+        .collect();
     let res = tx.execute(
         "UPDATE products SET category_id = ?1, brand_id = ?2, unit_id = ?3, name = ?4, barcode = ?5,
                 image_path = ?6, purchase_price = ?7, selling_price = ?8, wholesale_price = ?9,
@@ -1543,7 +1632,7 @@ fn products_update(
             str_field(&data, "name").unwrap_or("").trim(),
             nullable_str(&data, "barcode"),
             image_path,
-            i64_field(&data, "purchase_price").unwrap_or(0),
+            update_purchase_price,
             i64_field(&data, "selling_price").unwrap_or(0),
             i64_field(&data, "wholesale_price").unwrap_or(0),
             i64_field(&data, "min_stock").unwrap_or(0),
@@ -1555,7 +1644,14 @@ fn products_update(
     if let Err(e) = res {
         return error_response(422, &e.to_string());
     }
-    if let Err(e) = sync_product_units(&tx, product_id, base_unit_id, &unit_ids, &units) {
+    if let Err(e) = sync_product_units(
+        &tx,
+        product_id,
+        base_unit_id,
+        &unit_ids,
+        &units,
+        &unit_purchase_prices,
+    ) {
         return error_response(500, &e);
     }
     let extra = json_string_array(&data, "barcodes");
@@ -1968,7 +2064,8 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&created.body)
         );
-        assert_eq!(json(&created)["purchase_price"], 167);
+        assert_eq!(json(&created)["purchase_price"], "166.6666666667");
+        assert_eq!(json(&created)["product_units"][0]["purchase_price"], "1000");
         assert_eq!(json(&created)["stock"], 12);
         let new_id = json(&created)["id"].as_i64().unwrap();
         assert_eq!(json(&created)["barcodes"].as_array().unwrap().len(), 2);

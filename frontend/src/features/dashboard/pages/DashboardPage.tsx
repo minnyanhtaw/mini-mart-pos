@@ -12,15 +12,16 @@ import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Link } from 'react-router-dom'
 import { paymentStatusLabel } from '@/features/sales/hooks/useSales'
+import { formatMmk } from '@/lib/money'
 
 type Dashboard = {
-  stats: { today_sales: number; today_profit: number; total_revenue: number; total_products: number; low_stock_products: number; out_of_stock_products: number; total_customers: number; total_receivables: number; due_customers_count: number }
+  stats: { today_sales: number; today_profit: string | number; total_revenue: number; total_products: number; low_stock_products: number; out_of_stock_products: number; total_customers: number; total_receivables: number; due_customers_count: number }
   recent_sales: { id: number; invoice_no: string; grand_total: string; payment_status: string; status: string; created_at: string; customer?: { name: string } | null }[]
   best_selling: { qty: string; total: string; product?: { name: string } | null }[]
   sales_chart: { date: string; label: string; total: number }[]
 }
 
-const money = (n: number | string) => Number(n).toLocaleString() + ' ကျပ်'
+const money = (n: number | string | null | undefined) => formatMmk(n) + ' ကျပ်'
 
 const dailyConfig: ChartConfig = {
   sales: { label: 'ရောင်းအား', color: 'var(--color-chart-1)' },

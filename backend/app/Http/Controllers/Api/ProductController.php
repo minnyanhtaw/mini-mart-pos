@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Casts\CostMath;
 use App\Models\Product;
 use App\Models\StockMovement;
 use App\Models\Unit;
@@ -87,7 +88,18 @@ class ProductController extends Controller
                 $conversion = $factors[$restockUnitId] ?? 1;
             }
             if ($restockCost !== null && ! $baseCostOverridden) {
-                $data['purchase_price'] = $this->roundDiv((int) $restockCost, $conversion);
+                $data['purchase_price'] = CostMath::divide($restockCost, $conversion);
+                foreach ($productUnits as &$unit) {
+                    if (! isset($unit['purchase_price'])) {
+                        $unitId = (int) $unit['unit_id'];
+                        $unit['purchase_price'] = $unitId === $restockUnitId
+                            ? CostMath::quantCost($restockCost)
+                            : CostMath::multiply($data['purchase_price'], max(1, $factors[$unitId] ?? 1));
+                    }
+                }
+                unset($unit);
+            } else {
+                $data['purchase_price'] = CostMath::quantCost($data['purchase_price']);
             }
             if ($restockQty !== null) {
                 $data['stock'] = (int) $restockQty * $conversion;
@@ -106,6 +118,12 @@ class ProductController extends Controller
                 if ($restockQty !== null && $conversion > 1) {
                     $note = 'Opening stock ('.$restockQty.' '.$restockUnitName.' × '.$conversion.' = '.$product->stock.' '.$baseUnitName.')';
                 }
+                $openingPurchaseQuantity = $restockQty !== null
+                    ? (int) $restockQty
+                    : CostMath::entryQuantity((int) $product->stock, $conversion);
+                $openingPurchaseUnitCost = $restockCost !== null && ! $baseCostOverridden
+                    ? CostMath::quantCost($restockCost)
+                    : CostMath::multiply($product->purchase_price ?? '0', $conversion);
                 StockMovement::create([
                     'product_id' => $product->id,
                     'unit_id' => $restockUnitId,
@@ -113,6 +131,10 @@ class ProductController extends Controller
                     'type' => 'opening',
                     'quantity' => $product->stock,
                     'unit_cost' => $product->purchase_price,
+                    'conversion_factor' => $conversion,
+                    'purchase_quantity' => $openingPurchaseQuantity,
+                    'purchase_unit_cost' => $openingPurchaseUnitCost,
+                    'total_cost' => CostMath::totalCost($openingPurchaseQuantity, $openingPurchaseUnitCost),
                     'note' => $note,
                 ]);
             }
@@ -147,6 +169,7 @@ class ProductController extends Controller
                 }
                 $data['image_path'] = $image->store('products', config('filesystems.default'));
             }
+            $data['purchase_price'] = CostMath::quantCost($data['purchase_price']);
             $product->update($data);
             $this->syncProductUnits($product, $productUnits, (int) $product->unit_id);
             $this->syncBarcodes($product, $barcodes, $productUnits);
@@ -258,13 +281,13 @@ class ProductController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'barcode' => ['nullable', 'string', 'max:100', 'unique:products,barcode'.($id ? ','.$id : '')],
             'image' => ['nullable', 'image', 'max:2048'],
-            'purchase_price' => ['required', 'integer', 'min:0'],
+            'purchase_price' => ['required', 'numeric', 'min:0', 'decimal:0,10'],
             'selling_price' => ['required', 'integer', 'min:0'],
             'wholesale_price' => ['nullable', 'integer', 'min:0'],
             'stock' => ['nullable', 'integer', 'min:0'],
             'min_stock' => ['nullable', 'integer', 'min:0'],
             'restock_unit_id' => ['nullable'],
-            'restock_cost' => ['nullable', 'integer', 'min:0'],
+            'restock_cost' => ['nullable', 'numeric', 'min:0', 'decimal:0,10'],
             'restock_quantity' => ['nullable', 'integer', 'min:0'],
             'base_cost_overridden' => ['nullable', 'boolean'],
             'is_active' => ['boolean'],
@@ -273,7 +296,7 @@ class ProductController extends Controller
             'product_units' => ['nullable', 'array'],
             'product_units.*.unit_id' => ['required', 'different:unit_id'],
             'product_units.*.conversion_factor' => ['required', 'integer', 'min:1'],
-            'product_units.*.purchase_price' => ['nullable', 'integer', 'min:0'],
+            'product_units.*.purchase_price' => ['nullable', 'numeric', 'min:0', 'decimal:0,10'],
             'product_units.*.selling_price' => ['nullable', 'integer', 'min:0'],
             'product_units.*.wholesale_price' => ['nullable', 'integer', 'min:0'],
             'product_units.*.barcode' => ['nullable', 'string', 'max:100'],
@@ -301,11 +324,6 @@ class ProductController extends Controller
         }
 
         return $data;
-    }
-
-    private function roundDiv(int $numerator, int $denominator): int
-    {
-        return intdiv($numerator + intdiv($denominator, 2), $denominator);
     }
 
     private function resolveUnits(array &$data, array &$productUnits, ?int $userId): void
@@ -365,7 +383,7 @@ class ProductController extends Controller
             $product->productUnits()->create([
                 'unit_id' => $unitId,
                 'conversion_factor' => (int) $unit['conversion_factor'],
-                'purchase_price' => $unit['purchase_price'] ?? null,
+                'purchase_price' => isset($unit['purchase_price']) ? CostMath::quantCost($unit['purchase_price']) : null,
                 'selling_price' => $unit['selling_price'] ?? null,
                 'wholesale_price' => $unit['wholesale_price'] ?? null,
                 'is_purchase_unit' => false,

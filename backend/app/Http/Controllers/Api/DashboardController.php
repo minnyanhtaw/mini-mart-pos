@@ -3,10 +3,12 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Casts\CostMath;
 use App\Models\Customer;
 use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use Brick\Math\BigDecimal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -18,10 +20,19 @@ class DashboardController extends Controller
         $today = Carbon::today();
         $salesToday = Sale::query()->whereDate('created_at', $today)->where('status', 'completed');
         $todaySales = (float) $salesToday->sum('grand_total');
-        $todayProfit = (float) SaleItem::query()
+        $todayProfitDecimal = BigDecimal::zero();
+        SaleItem::query()
             ->whereHas('sale', fn ($q) => $q->whereDate('created_at', $today)->where('status', 'completed'))
-            ->selectRaw('COALESCE(SUM((unit_price - cost_price) * quantity - discount_amount),0) as profit')
-            ->value('profit');
+            ->select('sale_items.cost_price', 'sale_items.unit_price', 'sale_items.quantity', 'sale_items.discount_amount')
+            ->orderBy('sale_items.id')
+            ->chunk(1000, function ($items) use (&$todayProfitDecimal) {
+                foreach ($items as $item) {
+                    $margin = BigDecimal::of((int) $item->unit_price)->minus(CostMath::of($item->cost_price ?? '0'));
+                    $lineProfit = $margin->multipliedBy((int) $item->quantity)->minus((int) $item->discount_amount);
+                    $todayProfitDecimal = $todayProfitDecimal->plus($lineProfit);
+                }
+            });
+        $todayProfit = CostMath::money($todayProfitDecimal);
 
         $recentSales = Sale::query()->with('customer:id,name')->latest()->limit(8)
             ->get(['id', 'invoice_no', 'customer_id', 'grand_total', 'payment_status', 'status', 'created_at']);

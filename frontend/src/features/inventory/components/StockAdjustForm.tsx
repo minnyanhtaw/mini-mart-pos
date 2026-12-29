@@ -8,8 +8,9 @@ import { DialogFooter } from '@/components/ui/dialog'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api } from '@/lib/api'
 import { conversionForUnit, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
+import { divideCostByInt, formatMmk, multiplyCostByInt } from '@/lib/money'
 
-const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျပ်`
+const money = (n: string | number | null | undefined) => `${formatMmk(n)} ကျပ်`
 
 export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { initialProductId?: number; onRestocked: (product: Product, type: string) => void; onCancel: () => void }) {
   const [products, setProducts] = useState<Product[]>([])
@@ -19,32 +20,16 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
   const [quantity, setQuantity] = useState('')
   const [unitCost, setUnitCost] = useState('')
   const [costTouched, setCostTouched] = useState(false)
-  const [latestCost, setLatestCost] = useState<number | null>(null)
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState<{ productId?: boolean; quantity?: boolean }>({})
 
   useEffect(() => { api.get('/products', { params: { all: 1, status: 'active', sort: 'created_at', dir: 'desc' } }).then((r) => setProducts(r.data.data || r.data || [])).catch(() => undefined) }, [])
 
-  useEffect(() => {
-    if (!productId) {
-      setLatestCost(null)
-      return
-    }
-    api.get('/inventory/movements', { params: { product_id: productId, per_page: 1 } })
-      .then((r) => {
-        const first = (r.data.data || r.data || [])[0]
-        setLatestCost(first?.unit_cost != null ? Number(first.unit_cost) : null)
-        setCostTouched(false)
-      })
-      .catch(() => { setLatestCost(null); setCostTouched(false) })
-  }, [productId])
-
   const selectedProduct = products.find((p) => String(p.id) === productId)
   const baseUnitId = selectedProduct ? String(selectedProduct.unit_id ?? selectedProduct.unit?.id ?? '') : ''
   const baseUnitName = selectedProduct?.unit?.name ?? ''
-  const baseFactor = Math.max(1, Number(selectedProduct?.unit?.base_value ?? 1))
-  const baseCost = latestCost ?? Number(selectedProduct?.purchase_price ?? 0) * baseFactor
+  const baseCost = selectedProduct?.purchase_price != null ? String(selectedProduct.purchase_price) : '0'
   const unitOptions = selectedProduct ? [
     { value: baseUnitId, label: baseUnitName || 'အခြေခံယူနစ်', conversion: 1 },
     ...(selectedProduct.product_units ?? []).filter((u) => String(u.unit_id) !== baseUnitId).map((u) => {
@@ -62,16 +47,17 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
   const unitName = activeUnit?.label.split(' (')[0] ?? baseUnitName
   const costForUnit = (value: string) => {
     if (!selectedProduct) return ''
-    if (value === baseUnitId) return String(baseCost)
+    if (value === baseUnitId) return baseCost
     const u = (selectedProduct.product_units ?? []).find((x) => String(x.unit_id) === value)
-    if (!u) return String(baseCost)
+    if (!u) return baseCost
     if (u.purchase_price != null) return String(u.purchase_price)
-    return String(Math.round(baseCost * conversionForUnit(selectedProduct, u.unit_id)))
+    return multiplyCostByInt(baseCost, conversionForUnit(selectedProduct, u.unit_id))
   }
   const effectiveUnitCost = costTouched ? unitCost : costForUnit(activeUnitId)
   const qty = Number(quantity || 0)
   const totalBaseUnits = qty * conversion
-  const totalCost = qty * Number(effectiveUnitCost || 0)
+  const totalCost = multiplyCostByInt(effectiveUnitCost || '0', qty)
+  const resultingBaseCost = effectiveUnitCost === '' ? '0' : divideCostByInt(effectiveUnitCost, conversion)
 
   return (
     <form className="space-y-4" onSubmit={(e) => {
@@ -85,17 +71,26 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
         unit_id: Number(activeUnitId) || undefined,
         type,
         quantity: Number(quantity),
-        unit_cost: effectiveUnitCost === '' ? null : Number(effectiveUnitCost),
+        unit_cost: effectiveUnitCost.trim() === '' ? null : effectiveUnitCost.trim(),
         note: note.trim() || null,
-      }).then((r) => {
+      }).then(async (r) => {
         toast.success('လက်ကျန် ပြင်ဆင်ပြီးပါပြီ')
-        if (selectedProduct) {
-          onRestocked({ ...selectedProduct, stock: String(r.data?.product?.stock ?? selectedProduct.stock) }, type)
-        } else {
+        if (!selectedProduct) {
           onCancel()
+          return
         }
+        let nextProduct: Product = {
+          ...selectedProduct,
+          stock: String(r.data?.product?.stock ?? selectedProduct.stock),
+          purchase_price: String(r.data?.product?.purchase_price ?? selectedProduct.purchase_price),
+        }
+        try {
+          const fresh = await api.get(`/products/${selectedProduct.id}`)
+          nextProduct = fresh.data
+        } catch { /* fallback to adjustment response */ }
+        onRestocked(nextProduct, type)
       }).catch((err: any) => {
-        toast.error(err.response?.data?.errors?.quantity?.[0] || err.response?.data?.errors?.unit_id?.[0] || err.response?.data?.message || 'ပြင်ဆင်၍မရပါ')
+        toast.error(err.response?.data?.errors?.quantity?.[0] || err.response?.data?.errors?.unit_id?.[0] || err.response?.data?.errors?.unit_cost?.[0] || err.response?.data?.message || 'ပြင်ဆင်၍မရပါ')
       }).finally(() => setSubmitting(false))
     }} noValidate>
       <div className="space-y-2">
@@ -119,7 +114,7 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
         </div>
         <div className="space-y-2">
           <Label>လှုပ်ရှားမှု</Label>
-          <SearchableSelect value={type} onChange={setType} options={[{ value: 'in', label: 'ဝင်ရောက်' }, { value: 'out', label: 'ထွက်ရှိ' }, { value: 'opening', label: 'စတင်လက်ကျန်' }]} />
+          <SearchableSelect value={type} onChange={(v) => { setType(v); setCostTouched(false) }} options={[{ value: 'in', label: 'ဝင်ရောက်' }, { value: 'out', label: 'ထွက်ရှိ' }, { value: 'opening', label: 'စတင်လက်ကျန်' }]} />
         </div>
         <div className="space-y-2">
           <Label required>အရေအတွက် ({unitName})</Label>
@@ -131,10 +126,18 @@ export function StockAdjustForm({ initialProductId, onRestocked, onCancel }: { i
         <div className="space-y-2"><Label>ရွေးထားသောယူနစ် ဝယ်ဈေး (၁ {unitName}အတွက် · ကျပ်)</Label><NumberInput allowDecimal min="0" value={effectiveUnitCost} onValueChange={(v) => { setUnitCost(v); setCostTouched(true) }} /></div>
         <div className="space-y-2"><Label>မှတ်ချက်</Label><Input value={note} onChange={(e) => setNote(e.target.value)} /></div>
       </div>
-      {selectedProduct && quantity !== '' && (
+      {selectedProduct && (
         <div className="space-y-1 rounded bg-muted/50 px-3 py-2 text-sm">
-          <p>စုစုပေါင်း ပြောင်းလဲ လက်ကျန် ({baseUnitName}): <strong>{totalBaseUnits} {baseUnitName}</strong>{conversion > 1 ? ` = ${quantity} ${unitName} × ${conversion} ${baseUnitName}` : ''}</p>
-          <p>စုစုပေါင်း ဝယ်ဈေး: <strong>{money(totalCost)}</strong>{conversion > 1 ? ` (အခြေခံ ${money(Math.round(Number(effectiveUnitCost || 0) / conversion))} / ၁ ${baseUnitName})` : ''}</p>
+          <p className="text-muted-foreground">ယခင် လက်ရှိ အခြေခံ ဝယ်ဈေး: {money(baseCost)} / ၁ {baseUnitName}</p>
+          {quantity !== '' && (
+            <>
+              <p>စုစုပေါင်း ပြောင်းလဲ လက်ကျန် ({baseUnitName}): <strong>{totalBaseUnits} {baseUnitName}</strong>{conversion > 1 ? ` = ${quantity} ${unitName} × ${conversion} ${baseUnitName}` : ''}</p>
+              <p>စုစုပေါင်း ဝယ်ဈေး: <strong>{money(totalCost)}</strong></p>
+            </>
+          )}
+          {effectiveUnitCost !== '' && (
+            <p>အသစ်ပြောင်းလဲမည့် အခြေခံ ဝယ်ဈေး: <strong title={resultingBaseCost}>{money(resultingBaseCost)}</strong> / ၁ {baseUnitName}{type !== 'out' ? ' (ပစ္စည်း၏ လက်ရှိ ဝယ်ဈေးအဖြစ် အပ်ဒိတ်ပြုလုပ်ပါမည်)' : ' (ထွက်ရှင်းမှုဖြစ်သဖြင့် ပစ္စည်း၏ ဝယ်ဈေးကို မပြောင်းပါ)'}</p>
+          )}
         </div>
       )}
       <DialogFooter>

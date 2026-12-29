@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
+
+use crate::money;
 
 use super::catalog::{query_json_rows, sql_param};
 use super::customers_inventory::product_conversion_factors;
@@ -243,6 +246,8 @@ fn sale_payload(conn: &Connection, sale_id: i64) -> Option<Value> {
     .into_iter()
     .map(|mut row| {
         if let Some(m) = row.as_object_mut() {
+            let cp = money::cost_json(m.get("cost_price").unwrap_or(&Value::Null));
+            m.insert("cost_price".into(), cp);
             let product_name = m.remove("product_name");
             let product_sku = m.remove("product_sku");
             let product_barcode = m.remove("product_barcode");
@@ -518,20 +523,23 @@ fn sales_store(
         let name = product["name"].as_str().unwrap_or("").to_string();
         let unit_id = json_i64(item.get("unit_id").unwrap_or(&Value::Null)).unwrap_or(base_unit_id);
         let factors = product_conversion_factors(&tx, product_id);
+        let base_cost_dec =
+            money::decimal_from_value(&product["purchase_price"]).unwrap_or(Decimal::ZERO);
         let (conversion, default_price, unit_cost) = if unit_id == base_unit_id {
             (
                 1i64,
                 product["selling_price"].as_i64().unwrap_or(0),
-                product["purchase_price"].as_i64().unwrap_or(0),
+                money::quant_cost(base_cost_dec),
             )
         } else {
             let pu = query_json_rows(&tx, "SELECT selling_price, purchase_price FROM product_units WHERE product_id = ?1 AND unit_id = ?2", &[json!(product_id), json!(unit_id)]).into_iter().next();
             match pu {
                 Some(pu) => {
                     let conv = *factors.get(&unit_id).unwrap_or(&1);
-                    let cost = pu["purchase_price"]
-                        .as_i64()
-                        .unwrap_or(product["purchase_price"].as_i64().unwrap_or(0) * conv);
+                    let cost = match money::decimal_from_value(&pu["purchase_price"]) {
+                        Some(d) => money::quant_cost(d),
+                        None => money::multiply_factor(base_cost_dec, conv),
+                    };
                     (conv, pu["selling_price"].as_i64().unwrap_or(0), cost)
                 }
                 None => return validation_error("items", format!("ယူနစ် မမှန်ပါ: {}", name)),
@@ -649,10 +657,21 @@ fn sales_store(
         if updated == 0 {
             return validation_error("items", "လက်ကျန်မလုံလောက်ပါ");
         }
+        let movement_total_cost = money::total_cost(-line.base_quantity, &line.cost_price);
         if let Err(e) = tx.execute(
-            "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note)
-             VALUES (?1, ?2, 'sale', ?3, ?4, 'App\\Models\\Sale', ?5, ?6)",
-            params![line.product_id, user.id, -line.base_quantity, line.cost_price, sale_id, invoice_no],
+            "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, reference_type, reference_id, note)
+             VALUES (?1, ?2, 'sale', ?3, ?4, 1, ?5, ?6, ?7, 'App\\Models\\Sale', ?8, ?9)",
+            params![
+                line.product_id,
+                user.id,
+                -line.base_quantity,
+                line.cost_price,
+                -line.base_quantity,
+                line.cost_price,
+                movement_total_cost,
+                sale_id,
+                invoice_no
+            ],
         ) {
             return error_response(500, &e.to_string());
         }
@@ -721,7 +740,7 @@ struct Line {
     quantity: i64,
     base_quantity: i64,
     unit_price: i64,
-    cost_price: i64,
+    cost_price: String,
     discount_amount: i64,
     line_total: i64,
 }
@@ -768,17 +787,30 @@ fn sales_destroy(conn: &mut Connection, id: &str) -> ApiResponse {
         ) {
             return error_response(500, &e.to_string());
         }
-        let product_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(purchase_price, 0) FROM products WHERE id = ?1",
-                [product_id],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let product_cost = query_json_rows(
+            &tx,
+            "SELECT COALESCE(purchase_price, '0') AS purchase_price FROM products WHERE id = ?1",
+            &[json!(product_id)],
+        )
+        .into_iter()
+        .next()
+        .and_then(|row| money::canonical_cost_string(&row["purchase_price"]))
+        .unwrap_or_else(|| "0".to_string());
+        let return_total_cost = money::total_cost(base_quantity, &product_cost);
         if let Err(e) = tx.execute(
-            "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note)
-             VALUES (?1, ?2, 'return', ?3, ?4, 'App\\Models\\Sale', ?5, ?6)",
-            params![product_id, sale_user_id, base_quantity, product_cost, sale_id, format!("Void {}", invoice_no)],
+            "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, reference_type, reference_id, note)
+             VALUES (?1, ?2, 'return', ?3, ?4, 1, ?5, ?6, ?7, 'App\\Models\\Sale', ?8, ?9)",
+            params![
+                product_id,
+                sale_user_id,
+                base_quantity,
+                product_cost,
+                base_quantity,
+                product_cost,
+                return_total_cost,
+                sale_id,
+                format!("Void {}", invoice_no)
+            ],
         ) {
             return error_response(500, &e.to_string());
         }
@@ -1178,7 +1210,14 @@ mod tests {
             "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 1, "unit_price": 1000 }],
         }));
         assert_eq!(status, 201, "{}", sale);
-        assert_eq!(sale["items"][0]["cost_price"].as_i64().unwrap() > 0, true);
+        assert!(
+            sale["items"][0]["cost_price"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
+                > 0
+        );
         let (_, after) = app.status("GET", &format!("/products/{}", pid), json!({}));
         assert_eq!(after["stock"], start_stock - conversion);
     }

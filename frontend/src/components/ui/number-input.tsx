@@ -36,7 +36,7 @@ export function NumberInput({ value, onValueChange, onFocus, className, autoFocu
       {...props}
       ref={ref}
       type="text"
-      inputMode="numeric"
+      inputMode={allowDecimal ? 'decimal' : 'numeric'}
       data-slot="input"
       data-autofocus={autoFocus ? 'true' : undefined}
       autoFocus={autoFocus}

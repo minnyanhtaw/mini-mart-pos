@@ -1,3 +1,4 @@
+mod backfill;
 mod schema;
 mod seed;
 pub use seed::{seed_demo_data, seed_if_empty};
@@ -52,6 +53,43 @@ pub fn run_migrations(conn: &mut Connection) -> Result<usize, String> {
         .collect::<Result<HashSet<String>, _>>()
         .map_err(|e| e.to_string())?;
 
+    let has_pending = schema::MIGRATIONS
+        .iter()
+        .any(|(version, _)| !applied.contains(*version));
+    if !has_pending {
+        return Ok(0);
+    }
+
+    conn.execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(|e| e.to_string())?;
+
+    let result = apply_pending_migrations(conn, &applied);
+    let restore = conn
+        .execute_batch("PRAGMA foreign_keys=ON;")
+        .map_err(|e| e.to_string());
+
+    let count = result?;
+    restore?;
+
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?;
+    if fk_violations != 0 {
+        return Err(format!(
+            "foreign key check failed after migrations: {} violations",
+            fk_violations
+        ));
+    }
+
+    Ok(count)
+}
+
+fn apply_pending_migrations(
+    conn: &mut Connection,
+    applied: &HashSet<String>,
+) -> Result<usize, String> {
     let mut count = 0;
     for (version, sql) in schema::MIGRATIONS {
         if applied.contains(*version) {
@@ -59,6 +97,9 @@ pub fn run_migrations(conn: &mut Connection) -> Result<usize, String> {
         }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute_batch(sql).map_err(|e| e.to_string())?;
+        if *version == schema::DECIMAL_COST_MIGRATION {
+            backfill::backfill_decimal_costs(&tx)?;
+        }
         tx.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [version],
@@ -442,5 +483,483 @@ mod tests {
         fs::copy(dir.db(), &external).unwrap();
         let err = restore_db(&external, &dir.db(), &dir.backups()).unwrap_err();
         assert!(err.contains("backups directory"));
+    }
+
+    fn apply_legacy_migrations(conn: &mut Connection) {
+        for (version, sql) in schema::MIGRATIONS
+            .iter()
+            .filter(|(v, _)| *v != schema::DECIMAL_COST_MIGRATION)
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.execute(
+                "INSERT INTO schema_migrations (version) VALUES (?1)",
+                [version],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+    }
+
+    #[test]
+    fn decimal_cost_migration_preserves_legacy_data_snapshots_fks_and_sequences() {
+        let dir = TestDir::new();
+        let mut conn = open_connection(&dir.db()).unwrap();
+        apply_legacy_migrations(&mut conn);
+
+        let pre_type: String = conn
+            .query_row(
+                "SELECT type FROM pragma_table_info('products') WHERE name = 'purchase_price'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pre_type, "INTEGER");
+
+        conn.execute_batch(
+            "INSERT INTO users (id, name, email, password, is_active) VALUES (7, 'Legacy User', 'legacy@example.com', 'hash', 1);
+             INSERT INTO units (id, name, base_value, is_active) VALUES (11, 'Bottle', 1, 1), (12, 'Card', 1, 1), (13, 'Strip', 1, 1), (14, 'Carton', 1, 1);
+             INSERT INTO products (id, unit_id, name, sku, barcode, purchase_price, selling_price, wholesale_price, stock, min_stock) VALUES
+                (101, 11, 'Legacy Water', 'LEG-001', 'B101', 833, 1000, 950, 24, 6),
+                (102, 13, 'Legacy Zero Cost', 'LEG-002', 'B102', 0, 500, 450, 20, 2);
+             INSERT INTO product_units (id, product_id, unit_id, conversion_factor, purchase_price, selling_price, wholesale_price, is_purchase_unit) VALUES
+                (201, 101, 12, 6, 5000, 6000, 5800, 1),
+                (202, 101, 14, 10, NULL, 55000, 54000, 0),
+                (203, 102, 11, 12, 4800, 6000, 5900, 1);
+             INSERT INTO product_barcodes (id, product_id, unit_id, barcode, label) VALUES
+                (301, 101, 12, 'BC-CARD', 'Card label'),
+                (302, 101, NULL, 'BC-ANY', NULL);
+             INSERT INTO customers (id, name) VALUES (401, 'Legacy Customer');
+             INSERT INTO sales (id, invoice_no, customer_id, user_id, status, subtotal, grand_total, paid_amount, sale_type)
+                VALUES (501, 'INV-LEG-1', 401, 7, 'completed', 6000, 6000, 6000, 'retail');
+             INSERT INTO sale_items (id, sale_id, product_id, unit_id, quantity, unit_price, cost_price, line_total) VALUES
+                (601, 501, 101, 12, 1, 6000, 833, 6000),
+                (602, 501, 102, 13, 2, 500, 0, 1000);
+             INSERT INTO stock_movements (id, product_id, unit_id, user_id, type, quantity, unit_cost, reference_type, reference_id, note) VALUES
+                (701, 101, 12, 7, 'opening', 12, 833, NULL, NULL, 'Open card'),
+                (702, 101, 14, 7, 'in', 60, 83, NULL, NULL, NULL),
+                (703, 101, NULL, 7, 'adjustment', 5, NULL, NULL, NULL, 'Unknown cost'),
+                (704, 101, 11, 7, 'out', -3, 0, NULL, NULL, 'Free sample'),
+                (705, 101, NULL, 7, 'sale', -3, 833, 'App\\Models\\Sale', 501, 'Sale snapshot'),
+                (706, 102, 11, 7, 'in', 24, 400, NULL, NULL, 'Non-base unit');
+        ")
+        .unwrap();
+
+        assert_eq!(
+            pending_migrations(&conn).unwrap(),
+            vec![schema::DECIMAL_COST_MIGRATION]
+        );
+        assert_eq!(run_migrations(&mut conn).unwrap(), 1);
+        assert_eq!(run_migrations(&mut conn).unwrap(), 0);
+        assert!(pending_migrations(&conn).unwrap().is_empty());
+
+        let fk_pragma: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fk_pragma, 1);
+        let fk_violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fk_violations, 0);
+
+        for table in ["products", "product_units", "stock_movements", "sale_items"] {
+            let new_refs: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_foreign_key_list('{}') WHERE \"table\" LIKE '%_new'",
+                        table
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(new_refs, 0, "{} FK points to temporary table", table);
+        }
+
+        for (table, from) in [
+            ("product_units", "product_id"),
+            ("product_barcodes", "product_id"),
+            ("stock_movements", "product_id"),
+            ("sale_items", "product_id"),
+        ] {
+            let target: String = conn
+                .query_row(
+                    &format!(
+                        "SELECT \"table\" FROM pragma_foreign_key_list('{}') WHERE \"from\" = '{}'",
+                        table, from
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(target, "products", "{}.{} FK target", table, from);
+        }
+
+        let product101: (String, String, String, i64, i64, i64, i64, i64, i64, String) = conn
+            .query_row(
+                "SELECT purchase_price, typeof(purchase_price), name, selling_price, wholesale_price, stock, min_stock, unit_id, id, sku FROM products WHERE id = 101",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            product101,
+            (
+                "833".to_string(),
+                "text".to_string(),
+                "Legacy Water".to_string(),
+                1000,
+                950,
+                24,
+                6,
+                11,
+                101,
+                "LEG-001".to_string()
+            )
+        );
+
+        let product102_price: String = conn
+            .query_row(
+                "SELECT purchase_price FROM products WHERE id = 102",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(product102_price, "0");
+
+        let pu_rows: Vec<(i64, Option<String>, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, purchase_price, typeof(conversion_factor) FROM product_units ORDER BY id")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(
+            pu_rows,
+            vec![
+                (201, Some("5000".to_string()), "integer".to_string()),
+                (202, None, "integer".to_string()),
+                (203, Some("4800".to_string()), "integer".to_string()),
+            ]
+        );
+
+        let sale_item_costs: Vec<(i64, String, i64, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, cost_price, unit_price, line_total FROM sale_items ORDER BY id",
+                )
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(
+            sale_item_costs,
+            vec![
+                (601, "833".to_string(), 6000, 6000),
+                (602, "0".to_string(), 500, 1000)
+            ]
+        );
+
+        type MovementSnap = (
+            i64,
+            Option<i64>,
+            String,
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        );
+        let snaps: Vec<MovementSnap> = {
+            let mut stmt = conn
+                .prepare("SELECT id, unit_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, note, reference_id FROM stock_movements ORDER BY id")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(snaps.len(), 6);
+
+        let expected_snaps = [
+            (
+                701,
+                Some(12),
+                "opening",
+                12,
+                Some("833"),
+                Some(6),
+                Some(2),
+                Some("4998"),
+                Some("9996"),
+                Some("Open card"),
+                None,
+            ),
+            (
+                702,
+                Some(14),
+                "in",
+                60,
+                Some("83"),
+                Some(60),
+                Some(1),
+                Some("4980"),
+                Some("4980"),
+                None,
+                None,
+            ),
+            (
+                703,
+                None,
+                "adjustment",
+                5,
+                None,
+                Some(1),
+                Some(5),
+                None,
+                None,
+                Some("Unknown cost"),
+                None,
+            ),
+            (
+                704,
+                Some(11),
+                "out",
+                -3,
+                Some("0"),
+                Some(1),
+                Some(-3),
+                Some("0"),
+                Some("0"),
+                Some("Free sample"),
+                None,
+            ),
+            (
+                705,
+                None,
+                "sale",
+                -3,
+                Some("833"),
+                Some(1),
+                Some(-3),
+                Some("833"),
+                Some("-2499"),
+                Some("Sale snapshot"),
+                Some(501),
+            ),
+            (
+                706,
+                Some(11),
+                "in",
+                24,
+                Some("400"),
+                Some(12),
+                Some(2),
+                Some("4800"),
+                Some("9600"),
+                Some("Non-base unit"),
+                None,
+            ),
+        ];
+        for (got, exp) in snaps.iter().zip(expected_snaps.iter()) {
+            let expected: MovementSnap = (
+                exp.0,
+                exp.1,
+                exp.2.to_string(),
+                exp.3,
+                exp.4.map(str::to_string),
+                exp.5,
+                exp.6,
+                exp.7.map(str::to_string),
+                exp.8.map(str::to_string),
+                exp.9.map(str::to_string),
+                exp.10,
+            );
+            assert_eq!(got, &expected, "movement {} snapshot mismatch", exp.0);
+            let ref_type: Option<String> = conn
+                .query_row(
+                    "SELECT reference_type FROM stock_movements WHERE id = ?1",
+                    [exp.0],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let expected_ref: Option<String> = if exp.0 == 705 {
+                Some("App\\Models\\Sale".to_string())
+            } else {
+                None
+            };
+            assert_eq!(ref_type, expected_ref, "reference_type for {}", exp.0);
+        }
+
+        let barcode_rows: Vec<(i64, Option<i64>, String, Option<String>)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, unit_id, barcode, label FROM product_barcodes ORDER BY id")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows
+        };
+        assert_eq!(
+            barcode_rows,
+            vec![
+                (
+                    301,
+                    Some(12),
+                    "BC-CARD".to_string(),
+                    Some("Card label".to_string())
+                ),
+                (302, None, "BC-ANY".to_string(), None),
+            ]
+        );
+
+        assert!(conn
+            .execute(
+                "INSERT INTO stock_movements (product_id, type, quantity) VALUES (999999, 'in', 1)",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO sale_items (sale_id, product_id, unit_price, line_total) VALUES (501, 999999, 10, 10)",
+                [],
+            )
+            .is_err());
+
+        conn.execute(
+            "INSERT INTO products (unit_id, name, sku, purchase_price, selling_price) VALUES (11, 'Post Mig', 'POST-1', '833.3333333333', 1200)",
+            [],
+        )
+        .unwrap();
+        let new_product_id = conn.last_insert_rowid();
+        assert!(new_product_id > 101);
+        let round_trip: (String, String) = conn
+            .query_row(
+                "SELECT purchase_price, typeof(purchase_price) FROM products WHERE id = ?1",
+                [new_product_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            round_trip,
+            ("833.3333333333".to_string(), "text".to_string())
+        );
+
+        conn.execute(
+            "INSERT INTO product_units (product_id, unit_id, conversion_factor, purchase_price) VALUES (?1, 12, 6, '5000')",
+            [new_product_id],
+        )
+        .unwrap();
+        assert!(conn.last_insert_rowid() > 203);
+
+        conn.execute(
+            "INSERT INTO stock_movements (product_id, type, quantity, unit_cost) VALUES (?1, 'in', 6, '833.3333333333')",
+            [new_product_id],
+        )
+        .unwrap();
+        assert!(conn.last_insert_rowid() > 706);
+
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, quantity, unit_price, cost_price, line_total) VALUES (501, ?1, 1, 1200, '833.3333333333', 1200)",
+            [new_product_id],
+        )
+        .unwrap();
+        assert!(conn.last_insert_rowid() > 602);
+
+        drop(conn);
+        let reopened = initialize(&dir.db(), &dir.backups()).unwrap();
+        assert_eq!(
+            reopened
+                .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            7
+        );
+        assert_eq!(
+            reopened
+                .query_row("SELECT COUNT(*) FROM users WHERE id = 7", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        drop(reopened);
+
+        let upgrade_dir = TestDir::new();
+        {
+            let mut legacy = open_connection(&upgrade_dir.db()).unwrap();
+            apply_legacy_migrations(&mut legacy);
+            legacy
+                .execute_batch(
+                    "INSERT INTO units (id, name, base_value) VALUES (5, 'Bottle', 1);
+                     INSERT INTO products (id, unit_id, name, purchase_price, selling_price) VALUES (55, 5, 'Upgrade Item', 77, 100);",
+                )
+                .unwrap();
+        }
+        let upgraded = initialize(&upgrade_dir.db(), &upgrade_dir.backups()).unwrap();
+        let price: String = upgraded
+            .query_row(
+                "SELECT purchase_price FROM products WHERE id = 55",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(price, "77");
+        drop(upgraded);
+
+        let backups: Vec<String> = fs::read_dir(upgrade_dir.backups())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            backups
+                .iter()
+                .any(|name| name.starts_with("before-migration-")),
+            "expected before-migration backup, found {:?}",
+            backups
+        );
     }
 }

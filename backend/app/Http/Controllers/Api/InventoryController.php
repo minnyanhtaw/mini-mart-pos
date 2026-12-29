@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Casts\CostMath;
 use App\Models\Product;
 use App\Models\StockMovement;
-use App\Models\Unit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -44,7 +44,13 @@ class InventoryController extends Controller
 
     public function movements(Request $request): JsonResponse
     {
-        $q = StockMovement::query()->with(['product:id,name,sku,stock', 'unit:id,name', 'user:id,name']);
+        $q = StockMovement::query()->with([
+            'product:id,name,sku,stock,unit_id,purchase_price',
+            'product.unit:id,name',
+            'product.productUnits:id,product_id,unit_id,conversion_factor',
+            'unit:id,name',
+            'user:id,name',
+        ]);
 
         if ($request->filled('product_id')) {
             $q->where('product_id', $request->integer('product_id'));
@@ -61,7 +67,10 @@ class InventoryController extends Controller
 
         $q->orderByDesc('created_at')->orderByDesc('id');
 
-        return response()->json($q->paginate($request->integer('per_page', 10))->withQueryString());
+        $paginator = $q->paginate($request->integer('per_page', 10))->withQueryString();
+        $paginator->through(fn (StockMovement $movement) => $this->withEntryCostFields($movement));
+
+        return response()->json($paginator);
     }
 
     public function adjust(Request $request): JsonResponse
@@ -71,25 +80,32 @@ class InventoryController extends Controller
             'type' => ['required', 'string', 'in:in,out,opening'],
             'quantity' => ['required', 'integer', 'min:1'],
             'unit_id' => ['nullable', 'integer', 'exists:units,id'],
-            'unit_cost' => ['nullable', 'integer', 'min:0'],
+            'unit_cost' => ['nullable', 'numeric', 'min:0', 'decimal:0,10'],
             'note' => ['nullable', 'string', 'max:1000'],
         ]);
 
         $movement = DB::transaction(function () use ($data, $request) {
             $product = Product::query()->with('productUnits')->whereKey($data['product_id'])->lockForUpdate()->firstOrFail();
-            $conversion = 1;
-            $unitId = $data['unit_id'] ?? $product->unit_id;
+            $unitId = (int) ($data['unit_id'] ?? $product->unit_id);
+            $baseUnitId = (int) $product->unit_id;
             $factors = $product->unitConversionFactors();
-            if ($unitId !== $product->unit_id) {
+            $conversion = 1;
+            if ($unitId !== $baseUnitId) {
                 $productUnit = $product->productUnits->firstWhere('unit_id', $unitId);
                 if (! $productUnit) {
                     throw ValidationException::withMessages(['unit_id' => ['ယူနစ် မမှန်ပါ: '.$product->name]]);
                 }
-                $conversion = $factors[$unitId] ?? 1;
+                $conversion = max(1, (int) ($factors[$unitId] ?? 1));
             }
-            $baseQuantity = $data['quantity'] * $conversion;
-            $baseFactor = max(1, (int) (Unit::query()->find((int) $product->unit_id)?->base_value ?: 1));
-            $defaultCost = (int) (StockMovement::query()->where('product_id', $product->id)->latest()->value('unit_cost') ?? ($product->purchase_price * $baseFactor));
+            $baseQuantity = (int) $data['quantity'] * $conversion;
+            $hasUnitCost = isset($data['unit_cost']);
+            $baseCost = $hasUnitCost
+                ? CostMath::divide($data['unit_cost'], $conversion)
+                : CostMath::quantCost($product->purchase_price ?? '0');
+            $purchaseUnitCost = $hasUnitCost
+                ? CostMath::quantCost($data['unit_cost'])
+                : CostMath::multiply($baseCost, $conversion);
+            $purchaseQuantity = $data['type'] === 'out' ? -(int) $data['quantity'] : (int) $data['quantity'];
             $delta = $data['type'] === 'out' ? -$baseQuantity : $baseQuantity;
 
             if ($delta < 0) {
@@ -105,19 +121,79 @@ class InventoryController extends Controller
                 $product->increment('stock', $baseQuantity);
             }
 
+            if ($delta > 0 && $hasUnitCost) {
+                $product->update(['purchase_price' => $baseCost]);
+                foreach ($product->productUnits as $productUnit) {
+                    $unitFactor = max(1, (int) ($factors[(int) $productUnit->unit_id] ?? 1));
+                    $productUnit->update([
+                        'purchase_price' => (int) $productUnit->unit_id === $unitId
+                            ? CostMath::quantCost($data['unit_cost'])
+                            : CostMath::multiply($baseCost, $unitFactor),
+                    ]);
+                }
+            }
+
             return StockMovement::create([
                 'product_id' => $product->id,
                 'unit_id' => $unitId,
                 'user_id' => $request->user()->id,
                 'type' => $data['type'],
                 'quantity' => $delta,
-                'unit_cost' => isset($data['unit_cost']) ? (int) round($data['unit_cost'] / $conversion) : $defaultCost,
+                'unit_cost' => $baseCost,
+                'conversion_factor' => $conversion,
+                'purchase_quantity' => $purchaseQuantity,
+                'purchase_unit_cost' => $purchaseUnitCost,
+                'total_cost' => CostMath::totalCost($purchaseQuantity, $purchaseUnitCost),
                 'reference_type' => Product::class,
                 'reference_id' => $product->id,
                 'note' => $data['note'] ?? null,
             ]);
         });
 
-        return response()->json($movement->load(['product:id,name,sku,stock', 'unit:id,name', 'user:id,name']), 201);
+        $movement->load([
+            'product:id,name,sku,stock,unit_id,purchase_price',
+            'product.unit:id,name',
+            'product.productUnits:id,product_id,unit_id,conversion_factor',
+            'unit:id,name',
+            'user:id,name',
+        ]);
+
+        return response()->json($this->withEntryCostFields($movement), 201);
+    }
+
+    private function withEntryCostFields(StockMovement $movement): StockMovement
+    {
+        $isSale = $movement->type === 'sale';
+        $unitId = $movement->unit_id !== null ? (int) $movement->unit_id : null;
+        $baseUnitId = (int) ($movement->product?->unit_id ?? 0);
+        $storedConversion = $movement->getRawOriginal('conversion_factor');
+        $conversion = $storedConversion !== null ? max(1, (int) $storedConversion) : 1;
+
+        if ($storedConversion === null && ! $isSale && $unitId !== null && $unitId !== $baseUnitId && $movement->product) {
+            $conversion = max(1, (int) ($movement->product->unitConversionFactors()[$unitId] ?? 1));
+        }
+
+        $movement->setAttribute('entry_conversion', $isSale ? 1 : $conversion);
+
+        $quantity = (int) $movement->quantity;
+        $purchaseQuantity = $movement->getRawOriginal('purchase_quantity') !== null
+            ? (int) $movement->purchase_quantity
+            : ($isSale ? $quantity : CostMath::entryQuantity($quantity, $conversion));
+        $unitCost = $movement->unit_cost !== null ? CostMath::quantCost($movement->unit_cost) : null;
+        $purchaseUnitCost = $movement->getRawOriginal('purchase_unit_cost') !== null
+            ? $movement->purchase_unit_cost
+            : ($unitCost === null ? null : ($isSale ? $unitCost : CostMath::multiply($unitCost, $conversion)));
+
+        if ($movement->getRawOriginal('purchase_quantity') === null) {
+            $movement->setAttribute('purchase_quantity', $purchaseQuantity);
+        }
+        if ($movement->getRawOriginal('purchase_unit_cost') === null) {
+            $movement->setAttribute('purchase_unit_cost', $purchaseUnitCost);
+        }
+        if ($movement->getRawOriginal('total_cost') === null) {
+            $movement->setAttribute('total_cost', $purchaseUnitCost === null ? null : CostMath::totalCost($purchaseQuantity, $purchaseUnitCost));
+        }
+
+        return $movement;
     }
 }

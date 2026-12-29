@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Casts\CostMath;
 use App\Models\Customer;
 use App\Models\CustomerCreditLedger;
 use App\Models\Payment;
@@ -83,7 +84,8 @@ class SaleController extends Controller
                 $unitId = $item['unit_id'] ?? $product->unit_id;
                 $conversion = 1;
                 $defaultPrice = (int) $product->selling_price;
-                $unitCost = (int) $product->purchase_price;
+                $baseCost = CostMath::quantCost($product->purchase_price ?? '0');
+                $unitCost = $baseCost;
                 $factors = $product->unitConversionFactors();
                 if ($unitId !== $product->unit_id) {
                     $productUnit = $product->productUnits->firstWhere('unit_id', $unitId);
@@ -92,7 +94,9 @@ class SaleController extends Controller
                     }
                     $conversion = $factors[$unitId] ?? 1;
                     $defaultPrice = (int) ($productUnit->selling_price ?? 0);
-                    $unitCost = $productUnit->purchase_price !== null ? (int) $productUnit->purchase_price : $unitCost * $conversion;
+                    $unitCost = $productUnit->purchase_price !== null
+                        ? CostMath::quantCost($productUnit->purchase_price)
+                        : CostMath::multiply($baseCost, $conversion);
                 }
                 $baseQuantity = $item['quantity'] * $conversion;
                 $reserved[$product->id] = ($reserved[$product->id] ?? 0) + $baseQuantity;
@@ -202,6 +206,10 @@ class SaleController extends Controller
                     'type' => 'sale',
                     'quantity' => -$line['base_quantity'],
                     'unit_cost' => $line['cost_price'],
+                    'conversion_factor' => 1,
+                    'purchase_quantity' => -$line['base_quantity'],
+                    'purchase_unit_cost' => $line['cost_price'],
+                    'total_cost' => CostMath::totalCost(-$line['base_quantity'], $line['cost_price']),
                     'reference_type' => Sale::class,
                     'reference_id' => $sale->id,
                     'note' => $sale->invoice_no,
@@ -272,13 +280,18 @@ class SaleController extends Controller
                         ->where('type', 'sale')
                         ->first();
                     $baseQuantity = $movement ? abs((int) $movement->quantity) : (int) $item->quantity;
+                    $returnUnitCost = CostMath::quantCost($product->purchase_price ?? '0');
                     $product->increment('stock', $baseQuantity);
                     StockMovement::create([
                         'product_id' => $product->id,
                         'user_id' => $sale->user_id,
                         'type' => 'return',
                         'quantity' => $baseQuantity,
-                        'unit_cost' => (int) $product->purchase_price,
+                        'unit_cost' => $returnUnitCost,
+                        'conversion_factor' => 1,
+                        'purchase_quantity' => $baseQuantity,
+                        'purchase_unit_cost' => $returnUnitCost,
+                        'total_cost' => CostMath::totalCost($baseQuantity, $returnUnitCost),
                         'reference_type' => Sale::class,
                         'reference_id' => $sale->id,
                         'note' => 'Void '.$sale->invoice_no,
