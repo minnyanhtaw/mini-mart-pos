@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class SettingsController extends Controller
 {
@@ -30,6 +31,8 @@ class SettingsController extends Controller
             'address' => $settings['address'],
             'currency' => $settings['currency'],
             'receipt_footer' => $settings['receipt_footer'],
+            'shop_logo' => $settings['shop_logo'],
+            'shop_logo_url' => $settings['shop_logo_url'],
         ]]);
     }
 
@@ -56,6 +59,77 @@ class SettingsController extends Controller
         return response()->json(['data' => $this->settings()]);
     }
 
+    public function uploadLogo(Request $request): JsonResponse
+    {
+        if (! $request->user()->hasPermission('settings.manage')) {
+            abort(403);
+        }
+
+        $request->validate([
+            'logo' => ['required', 'image', 'mimes:png,jpg,jpeg,webp', 'max:2048'],
+        ]);
+
+        $disk = (string) config('filesystems.default');
+        $path = $request->file('logo')->store('settings', $disk);
+
+        $this->deleteStoredLogo(Setting::get('shop_logo'), $disk);
+        Setting::set('shop_logo', $path);
+
+        return response()->json(['data' => $this->settings()]);
+    }
+
+    public function deleteLogo(Request $request): JsonResponse
+    {
+        if (! $request->user()->hasPermission('settings.manage')) {
+            abort(403);
+        }
+
+        $this->deleteStoredLogo(Setting::get('shop_logo'), (string) config('filesystems.default'));
+        Setting::set('shop_logo', '');
+
+        return response()->json(['data' => $this->settings()]);
+    }
+
+    private function deleteStoredLogo(mixed $path, string $disk): void
+    {
+        if (! is_string($path) || ! str_starts_with($path, 'settings/')) {
+            return;
+        }
+
+        try {
+            Storage::disk($disk)->delete($path);
+        } catch (\Throwable) {
+        }
+    }
+
+    private function shopLogoUrl(?string $path): ?string
+    {
+        if (! $path) {
+            return null;
+        }
+        if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
+            return $path;
+        }
+
+        $default = (string) config('filesystems.default');
+        $config = config('filesystems.disks.'.$default) ?? [];
+
+        if (($config['driver'] ?? null) === 's3') {
+            try {
+                return Storage::disk($default === 'silo' ? 'silo_public' : $default)
+                    ->temporaryUrl($path, now()->addHours(24));
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        if (! empty($config['url'])) {
+            return rtrim((string) $config['url'], '/').'/'.ltrim($path, '/');
+        }
+
+        return '/storage/'.ltrim($path, '/');
+    }
+
     private function settings(): array
     {
         $stored = Setting::query()->pluck('value', 'key')->toArray();
@@ -63,6 +137,8 @@ class SettingsController extends Controller
         foreach (self::KEYS as $key) {
             $result[$key] = $stored[$key] ?? null;
         }
+        $result['shop_logo'] = ($stored['shop_logo'] ?? '') !== '' ? $stored['shop_logo'] : null;
+        $result['shop_logo_url'] = $this->shopLogoUrl($result['shop_logo']);
 
         return $result;
     }

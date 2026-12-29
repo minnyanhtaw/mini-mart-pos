@@ -16,6 +16,7 @@ export type PrinterConfig = {
   codePage: string
   copies: number
   printLogo: boolean
+  logoWidthPercent: number
   showStoreInfo: boolean
   showCashier: boolean
   showCustomer: boolean
@@ -95,6 +96,7 @@ export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
   codePage: 'CP437',
   copies: 1,
   printLogo: false,
+  logoWidthPercent: 50,
   showStoreInfo: true,
   showCashier: true,
   showCustomer: true,
@@ -372,6 +374,7 @@ export function normalizeConfig(input: Partial<PrinterConfig> | null | undefined
   c.copies = Math.min(5, Math.max(1, Number(c.copies) || 1))
   c.printDensity = Math.min(15, Math.max(1, Number(c.printDensity) || 8))
   c.networkPort = Number(c.networkPort) || 9100
+  c.logoWidthPercent = Math.min(100, Math.max(20, Number(c.logoWidthPercent) || 50))
   c.connectionType = (['usb', 'bluetooth', 'network', 'system'].includes(c.connectionType) ? c.connectionType : 'usb') as PrinterConnectionType
   return c
 }

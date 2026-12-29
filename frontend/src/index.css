@@ -123,7 +123,7 @@
 }
 
 @page {
-  size: 80mm auto;
+  size: auto;
   margin: 0;
 }
 
@@ -146,8 +146,8 @@
     position: absolute;
     top: 0;
     left: 0;
-    width: 80mm;
-    max-width: 80mm;
+    width: var(--voucher-width, 80mm) !important;
+    max-width: var(--voucher-width, 80mm) !important;
     margin: 0;
     padding: 3mm;
     border: 0;

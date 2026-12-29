@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Printer } from 'lucide-react'
 import { toast } from 'sonner'
@@ -9,8 +9,24 @@ import { PageHeader } from '@/components/common/PageHeader'
 import { useKeyboardSettings } from '@/hooks/useKeyboardSettings'
 import { isEditableElement, isEnterKey, matchesPrintShortcut } from '@/lib/keyboard-settings'
 import { paymentMethodLabel, type Sale } from '../hooks/useSales'
-import { getPrinterConfig, isNativePrinting, printReceiptJob, printerErrorMessage } from '@/lib/printer'
-import { receiptDataFromSale, renderReceiptPngBase64 } from '@/lib/receipt' 
+import {
+  DEFAULT_PRINTER_CONFIG,
+  getPrinterConfig,
+  isNativePrinting,
+  printReceiptJob,
+  printerErrorMessage,
+  type PrinterConfig,
+} from '@/lib/printer'
+import {
+  defaultReceiptLogoUrl,
+  logoSizePercent,
+  receiptDataFromSale,
+  renderBarcodeDataUrl,
+  renderQrDataUrl,
+  renderReceiptPngBase64,
+  shopLogoUrl,
+  tenderedPaidAmount,
+} from '@/lib/receipt'
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
@@ -20,6 +36,8 @@ type ReceiptSettings = {
   address?: string | null
   currency?: string | null
   receipt_footer?: string | null
+  shop_logo?: string | null
+  shop_logo_url?: string | null
 }
 
 export function SaleDetailPage() {
@@ -29,6 +47,8 @@ export function SaleDetailPage() {
   const [keyboard] = useKeyboardSettings()
   const [sale, setSale] = useState<Sale | null>(null)
   const [shop, setShop] = useState<ReceiptSettings>({})
+  const [printerCfg, setPrinterCfg] = useState<PrinterConfig>(DEFAULT_PRINTER_CONFIG)
+  const [qrUrl, setQrUrl] = useState<string | null>(null)
   const [loadedKey, setLoadedKey] = useState('')
   const [printing, setPrinting] = useState(false)
   const autoReprintedRef = useRef(false)
@@ -47,6 +67,29 @@ export function SaleDetailPage() {
     })
     return () => { active = false }
   }, [id])
+
+  useEffect(() => {
+    const refresh = () => { void getPrinterConfig().then(setPrinterCfg).catch(() => undefined) }
+    refresh()
+    window.addEventListener('focus', refresh)
+    window.addEventListener('beforeprint', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('beforeprint', refresh)
+    }
+  }, [])
+
+  const barcodeUrl = useMemo(
+    () => (sale && printerCfg.showBarcode ? renderBarcodeDataUrl(sale.invoice_no, 420) : null),
+    [sale, printerCfg.showBarcode],
+  )
+
+  useEffect(() => {
+    if (!sale || !printerCfg.showQr) return
+    let active = true
+    void renderQrDataUrl(sale.invoice_no, 160).then((u) => { if (active) setQrUrl(u) })
+    return () => { active = false }
+  }, [sale, printerCfg.showQr])
 
   const onNativePrint = useCallback(async () => {
     if (!sale) return
@@ -108,6 +151,17 @@ export function SaleDetailPage() {
   if (!sale) return <div className="text-sm text-muted-foreground">ခဏစောင့်ပါ...</div>
 
   const salePayments = (sale.payments ?? []).filter((p) => p.type === 'sale')
+  const voucherWidthMm = printerCfg.paperWidthMm || 80
+  const logoBoxMm = ((voucherWidthMm - 6) * logoSizePercent(printerCfg.logoWidthPercent)) / 100
+  const voucherStyle = {
+    fontFamily: '"Pyidaungsu", ui-monospace, monospace',
+    width: `${voucherWidthMm}mm`,
+    maxWidth: `${voucherWidthMm}mm`,
+    '--voucher-width': `${voucherWidthMm}mm`,
+  } as React.CSSProperties
+  const customerLabel = sale.customer?.name
+    ? `${sale.customer.name}${sale.customer.phone ? ` (${sale.customer.phone})` : ''}`
+    : (sale.customer?.phone || '')
 
   return (
     <div className="space-y-5">
@@ -117,19 +171,40 @@ export function SaleDetailPage() {
       </div>
 
       <div className="flex justify-center">
-        <div className="voucher w-[80mm] bg-white p-[3mm] text-[11px] leading-snug text-black shadow-sm" style={{ fontFamily: '"Pyidaungsu", ui-monospace, monospace' }}>
-          <div className="text-center">
-            <p className="text-sm font-bold">{shop.shop_name || 'Mini Mart'}</p>
-            {shop.address && <p className="break-words">{shop.address}</p>}
-            {shop.phone && <p>{shop.phone}</p>}
-          </div>
+        <div className="voucher bg-white p-[3mm] text-[11px] leading-snug text-black shadow-sm" style={voucherStyle}>
+          {printerCfg.printLogo && (
+            <div className="mb-2 flex justify-center">
+              <img
+                src={shopLogoUrl(shop) || defaultReceiptLogoUrl()}
+                alt=""
+                className="object-contain"
+                style={{ maxWidth: `${logoBoxMm}mm`, maxHeight: `${logoBoxMm}mm` }}
+                onError={(e) => {
+                  const img = e.currentTarget
+                  if (!img.dataset.fallback) {
+                    img.dataset.fallback = '1'
+                    img.src = defaultReceiptLogoUrl()
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {printerCfg.showStoreInfo && (
+            <div className="text-center">
+              <p className="text-sm font-bold">{shop.shop_name || 'Mini Mart'}</p>
+              {shop.address && <p className="break-words">{shop.address}</p>}
+              {shop.phone && <p>{shop.phone}</p>}
+            </div>
+          )}
 
           <div className="my-2 border-t border-dashed border-black" />
 
           <div className="space-y-0.5">
             <div className="flex justify-between gap-2"><span>ဘောက်ချာ</span><span className="font-medium">{sale.invoice_no}</span></div>
             <div className="flex justify-between gap-2"><span>အချိန်</span><span className="text-end">{new Date(sale.created_at).toLocaleString()}</span></div>
-            <div className="flex justify-between gap-2"><span>ရောင်းသူ</span><span className="text-end">{sale.user?.name ?? '-'}</span></div>
+            {printerCfg.showCashier && <div className="flex justify-between gap-2"><span>ရောင်းသူ</span><span className="text-end">{sale.user?.name ?? '-'}</span></div>}
+            {printerCfg.showCustomer && customerLabel && <div className="flex justify-between gap-2"><span>ဖောက်သည်</span><span className="text-end">{customerLabel}</span></div>}
           </div>
 
           <div className="my-2 border-t border-dashed border-black" />
@@ -138,7 +213,7 @@ export function SaleDetailPage() {
             <thead>
               <tr className="border-b border-dashed border-black text-start">
                 <th className="pb-1 text-start font-semibold">ပစ္စည်း</th>
-                <th className="w-10 pb-1 text-end font-semibold">အရေ</th>
+                <th className="w-10 pb-1 text-end font-semibold">အရေအတွက်</th>
                 <th className="w-20 pb-1 text-end font-semibold">တန်ဖိုး</th>
               </tr>
             </thead>
@@ -162,7 +237,7 @@ export function SaleDetailPage() {
             <div className="flex justify-between"><span>စုစုပေါင်း</span><span>{money(sale.subtotal)}</span></div>
             {Number(sale.discount_amount) > 0 && <div className="flex justify-between"><span>လျှော့ဈေး</span><span>-{money(sale.discount_amount)}</span></div>}
             <div className="flex justify-between border-t border-dashed border-black pt-1 text-xs font-bold"><span>ပေးရငွေ</span><span>{money(sale.grand_total)}</span></div>
-            <div className="flex justify-between"><span>ပေးထားငွေ</span><span>{money(sale.paid_amount)}</span></div>
+            <div className="flex justify-between"><span>ပေးထားငွေ</span><span>{money(tenderedPaidAmount(sale))}</span></div>
             <div className="flex justify-between"><span>ကျန်ငွေ</span><span>{money(sale.due_amount)}</span></div>
             <div className="flex justify-between"><span>ပြန်အမ်းငွေ</span><span>{money(sale.change_amount)}</span></div>
           </div>
@@ -181,8 +256,10 @@ export function SaleDetailPage() {
               <p>ငွေပေးချေနည်း：{salePayments[0] ? paymentMethodLabel(salePayments[0].method) : 'Cash'}</p>
             )}
             {sale.note && <p className="break-words">မှတ်ချက်：{sale.note}</p>}
-            {shop.receipt_footer && <p className="break-words">{shop.receipt_footer}</p>}
-            <p>ကျေးဇူးတင်ပါသည်</p>
+            {printerCfg.showBarcode && barcodeUrl && <img src={barcodeUrl} alt="" className="mx-auto block" />}
+            {printerCfg.showQr && qrUrl && <img src={qrUrl} alt="" className="mx-auto block" />}
+            {(printerCfg.receiptFooter || shop.receipt_footer) && <p className="break-words">{printerCfg.receiptFooter || shop.receipt_footer}</p>}
+            <p>ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးတင်ပါသည်</p>
           </div>
         </div>
       </div>

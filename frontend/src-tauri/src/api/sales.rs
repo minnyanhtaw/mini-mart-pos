@@ -119,7 +119,7 @@ fn sales_index(conn: &Connection, query: &HashMap<String, String>) -> ApiRespons
             params.push(json!(term));
         }
     }
-    for key in ["status", "payment_status"] {
+    for key in ["status", "payment_status", "sale_type"] {
         if let Some(v) = query.get(key).filter(|s| !s.is_empty()) {
             clauses.push(format!("s.{} = ?", key));
             params.push(json!(v));
@@ -163,6 +163,26 @@ fn sales_index(conn: &Connection, query: &HashMap<String, String>) -> ApiRespons
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let all = matches!(
+        query.get("all").map(|s| s.as_str()),
+        Some("1") | Some("true")
+    );
+    if all {
+        let sql = format!(
+            "SELECT s.*, c.name AS customer_name, c.phone AS customer_phone, u.name AS user_name,
+                    (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS items_count
+             FROM sales s
+             LEFT JOIN customers c ON c.id = s.customer_id
+             LEFT JOIN users u ON u.id = s.user_id
+             {} ORDER BY {} {}",
+            where_sql, sort, dir,
+        );
+        let items = query_json_rows(conn, &sql, &params)
+            .into_iter()
+            .map(sale_summary_row_to_payload)
+            .collect::<Vec<Value>>();
+        return json_response(200, json!({ "data": items, "total": total }));
+    }
     let page = i64_param(query, "page").unwrap_or(1).max(1);
     let per_page = i64_param(query, "per_page").unwrap_or(10).clamp(1, 100);
     let mut paged = params;
@@ -342,6 +362,16 @@ fn sales_store(
         errors.insert(
             "payment_method".into(),
             json!(["The selected payment method is invalid."]),
+        );
+    }
+    let sale_type = str_field(&data, "sale_type")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("retail");
+    if !matches!(sale_type, "retail" | "wholesale") {
+        errors.insert(
+            "sale_type".into(),
+            json!(["The selected sale type is invalid."]),
         );
     }
     let discount_amount = i64_field(&data, "discount_amount").unwrap_or(0);
@@ -590,13 +620,13 @@ fn sales_store(
     };
     let invoice_no = generate_invoice_no(&tx);
     if let Err(e) = tx.execute(
-        "INSERT INTO sales (created_by, updated_by, invoice_no, customer_id, user_id, status, subtotal,
+        "INSERT INTO sales (created_by, updated_by, invoice_no, customer_id, user_id, status, sale_type, subtotal,
                             discount_amount, grand_total, paid_amount, due_amount, change_amount,
                             payment_status, note)
-         VALUES (?1, ?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         VALUES (?1, ?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
-            user.id, invoice_no, customer_id, user.id, subtotal, discount_amount, grand_total,
-            applied_payment, due_amount, change_amount,
+            user.id, invoice_no, customer_id, user.id, sale_type, subtotal, discount_amount, grand_total,
+            paid_amount, due_amount, change_amount,
             if due_amount > 0 { "due" } else { "paid" },
             nullable_str(&data, "note"),
         ],
@@ -907,11 +937,19 @@ mod tests {
         let sale_id = created["id"].as_i64().unwrap();
         assert!(created["invoice_no"].as_str().unwrap().starts_with("INV-"));
         assert_eq!(created["grand_total"], price * 2);
-        assert_eq!(created["paid_amount"], price * 2);
+        assert_eq!(created["paid_amount"], price * 2 + 600);
         assert_eq!(created["change_amount"], 600);
         assert_eq!(created["due_amount"], 0);
         assert_eq!(created["payment_status"], "paid");
         assert_eq!(created["payments"].as_array().unwrap().len(), 1);
+        let paid_sum: i64 = created["payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["amount"].as_i64().unwrap())
+            .sum();
+        assert_eq!(paid_sum, price * 2);
+        assert_eq!(created["sale_type"], "retail");
         assert_eq!(created["items"][0]["line_total"], price * 2);
 
         let (status, after) = app.status("GET", &format!("/products/{}", pid), json!({}));
@@ -935,6 +973,111 @@ mod tests {
         );
         assert_eq!(status, 200);
         assert_eq!(movements["total"], 1);
+    }
+
+    #[test]
+    fn single_payment_overpay_records_tendered_amount_and_change() {
+        let app = TestApp::new();
+        let (status, products) = app.status("GET", "/products?all=1", json!({}));
+        assert_eq!(status, 200);
+        let product = &products["data"][0];
+        let pid = product["id"].as_i64().unwrap();
+        let unit_id = product["unit_id"].as_i64().unwrap();
+        let price = product["selling_price"].as_i64().unwrap();
+        let tendered = price + 500;
+
+        let (status, created) = app.status(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash",
+                "paid_amount": tendered,
+                "sale_type": "wholesale",
+                "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 1 }],
+            }),
+        );
+        assert_eq!(status, 201, "{}", created);
+        assert_eq!(created["grand_total"], price);
+        assert_eq!(created["paid_amount"], tendered);
+        assert_eq!(created["change_amount"], 500);
+        assert_eq!(created["due_amount"], 0);
+        assert_eq!(created["payment_status"], "paid");
+        assert_eq!(created["sale_type"], "wholesale");
+        let paid_sum: i64 = created["payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["amount"].as_i64().unwrap())
+            .sum();
+        assert_eq!(paid_sum, price);
+
+        let (status, _) = app.status(
+            "POST",
+            "/sales",
+            json!({
+                "payment_method": "cash",
+                "paid_amount": price,
+                "sale_type": "invalid",
+                "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 1 }],
+            }),
+        );
+        assert_eq!(status, 422);
+    }
+
+    #[test]
+    fn sale_type_filter_and_all_param_work_on_sales_index() {
+        let app = TestApp::new();
+        let (status, products) = app.status("GET", "/products?all=1", json!({}));
+        assert_eq!(status, 200);
+        let product = &products["data"][0];
+        let pid = product["id"].as_i64().unwrap();
+        let unit_id = product["unit_id"].as_i64().unwrap();
+        let price = product["selling_price"].as_i64().unwrap();
+
+        for i in 0..12 {
+            let sale_type = if i < 3 { "wholesale" } else { "retail" };
+            let (status, created) = app.status(
+                "POST",
+                "/sales",
+                json!({
+                    "payment_method": "cash",
+                    "paid_amount": price,
+                    "sale_type": sale_type,
+                    "items": [{ "product_id": pid, "unit_id": unit_id, "quantity": 1 }],
+                }),
+            );
+            assert_eq!(status, 201, "{}", created);
+        }
+
+        let (status, wholesale) = app.status("GET", "/sales?sale_type=wholesale", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(wholesale["total"], 3);
+        for row in wholesale["data"].as_array().unwrap() {
+            assert_eq!(row["sale_type"], "wholesale");
+        }
+
+        let (status, retail) = app.status("GET", "/sales?sale_type=retail&per_page=20", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(retail["total"], 9);
+        for row in retail["data"].as_array().unwrap() {
+            assert_eq!(row["sale_type"], "retail");
+        }
+
+        let (status, paged) = app.status("GET", "/sales", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(paged["total"], 12);
+        assert_eq!(paged["data"].as_array().unwrap().len(), 10);
+
+        let (status, all) = app.status("GET", "/sales?all=1", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(all["total"], 12);
+        assert_eq!(all["data"].as_array().unwrap().len(), 12);
+
+        let (status, all_wholesale) =
+            app.status("GET", "/sales?sale_type=wholesale&all=true", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(all_wholesale["total"], 3);
+        assert_eq!(all_wholesale["data"].as_array().unwrap().len(), 3);
     }
 
     #[test]

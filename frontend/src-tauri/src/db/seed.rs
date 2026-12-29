@@ -17,7 +17,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("phone", "09-123-456-789"),
     ("address", "ရန်ကုန်မြို့၊ မြန်မာနိုင်ငံ"),
     ("allow_negative_stock", "0"),
-    ("receipt_footer", "ကျေးဇူးတင်ပါသည် · ပြန်လာမည်ဟု မျှော်လင့်ပါသည်"),
+    ("receipt_footer", "ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးတင်ပါသည်"),
 ];
 
 const CATEGORIES: &[(&str, &str)] = &[

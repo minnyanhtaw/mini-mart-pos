@@ -764,6 +764,26 @@ pub fn dispatch(
         ("POST", "/logout") => logout(&mut conn, auth),
         ("GET", "/me") => me(&conn, auth),
         ("GET", "/users/permissions") => users_permissions(&conn, auth),
+        ("POST", "/settings/logo") => {
+            let user = match authenticate(&conn, auth) {
+                Ok(u) => u,
+                Err(e) => return e,
+            };
+            dashboard_reports_users_settings::settings_logo_upload(
+                &state.media_dir,
+                &conn,
+                &user,
+                content_type,
+                body,
+            )
+        }
+        ("DELETE", "/settings/logo") => {
+            let user = match authenticate(&conn, auth) {
+                Ok(u) => u,
+                Err(e) => return e,
+            };
+            dashboard_reports_users_settings::settings_logo_delete(&state.media_dir, &conn, &user)
+        }
         _ => catalog::handle(
             &state.media_dir,
             &mut conn,

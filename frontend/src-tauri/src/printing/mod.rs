@@ -39,6 +39,7 @@ pub struct PrinterConfig {
     pub code_page: String,
     pub copies: u8,
     pub print_logo: bool,
+    pub logo_width_percent: u32,
     pub show_store_info: bool,
     pub show_cashier: bool,
     pub show_customer: bool,
@@ -67,6 +68,7 @@ impl Default for PrinterConfig {
             code_page: "CP437".to_string(),
             copies: 1,
             print_logo: false,
+            logo_width_percent: 50,
             show_store_info: true,
             show_cashier: true,
             show_customer: true,
@@ -86,6 +88,7 @@ impl PrinterConfig {
         self.paper_width_mm = if self.paper_width_mm == 58 { 58 } else { 80 };
         self.copies = self.copies.clamp(1, 5);
         self.print_density = self.print_density.clamp(1, 15);
+        self.logo_width_percent = self.logo_width_percent.clamp(20, 100);
         self.network_port = if self.network_port == 0 {
             9100
         } else {
@@ -438,5 +441,34 @@ pub fn effective_identifier(config: &PrinterConfig) -> String {
         }
         ConnectionType::Network => format!("{}:{}", config.network_host, config.network_port),
         ConnectionType::System => config.printer_identifier.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PrinterConfig;
+
+    #[test]
+    fn logo_width_percent_defaults_and_clamps() {
+        let default_cfg = PrinterConfig::default();
+        assert_eq!(default_cfg.logo_width_percent, 50);
+
+        let legacy: PrinterConfig =
+            serde_json::from_str(r#"{"paperWidthMm":58,"printLogo":true}"#).unwrap();
+        assert_eq!(legacy.logo_width_percent, 50);
+
+        let low = PrinterConfig {
+            logo_width_percent: 5,
+            ..PrinterConfig::default()
+        }
+        .sanitized();
+        assert_eq!(low.logo_width_percent, 20);
+
+        let high = PrinterConfig {
+            logo_width_percent: 250,
+            ..PrinterConfig::default()
+        }
+        .sanitized();
+        assert_eq!(high.logo_width_percent, 100);
     }
 }

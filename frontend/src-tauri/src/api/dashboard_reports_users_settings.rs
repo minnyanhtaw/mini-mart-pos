@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 
 use super::catalog::{query_json_rows, query_json_rows_bool, sql_param};
 use super::{
-    error_response, i64_param, json_response, paginate_response, parse_json, validation_response,
-    ApiResponse, AuthUser,
+    error_response, i64_param, json_response, paginate_response, parse_form, parse_json,
+    validation_response, ApiResponse, AuthUser,
 };
 
 pub(super) fn handle(
@@ -740,6 +740,23 @@ fn settings_map(conn: &Connection) -> Value {
             result.get(*key).cloned().unwrap_or(Value::Null),
         );
     }
+    let logo_path = result
+        .get("shop_logo")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if logo_path.is_empty() {
+        ordered.insert("shop_logo".into(), Value::Null);
+        ordered.insert("shop_logo_url".into(), Value::Null);
+    } else {
+        ordered.insert("shop_logo".into(), json!(logo_path));
+        ordered.insert(
+            "shop_logo_url".into(),
+            json!(format!("/storage/{}", logo_path)),
+        );
+    }
     Value::Object(ordered)
 }
 
@@ -759,6 +776,8 @@ fn settings_receipt(conn: &Connection) -> ApiResponse {
         "address",
         "currency",
         "receipt_footer",
+        "shop_logo",
+        "shop_logo_url",
     ] {
         receipt.insert(
             key.to_string(),
@@ -814,6 +833,87 @@ fn settings_update(conn: &mut Connection, user: &AuthUser, body: &[u8]) -> ApiRe
         }
     }
     if let Err(e) = tx.commit() {
+        return error_response(500, &e.to_string());
+    }
+    json_response(200, json!({ "data": settings_map(conn) }))
+}
+
+pub(super) fn settings_logo_upload(
+    media_dir: &std::path::Path,
+    conn: &Connection,
+    user: &AuthUser,
+    content_type: &str,
+    body: &[u8],
+) -> ApiResponse {
+    if let Some(e) = require_settings_manage(user) {
+        return e;
+    }
+    let (_, file) = match parse_form(body, content_type) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let (filename, bytes) = match file {
+        Some(f) => f,
+        None => {
+            let mut errors = Map::new();
+            errors.insert("logo".into(), json!(["The logo field is required."]));
+            return validation_response(errors);
+        }
+    };
+    let path = match super::catalog::save_image_in(media_dir, "settings", "logo", &filename, &bytes)
+    {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'shop_logo'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let saved = conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('shop_logo', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        params![path],
+    );
+    if let Err(e) = saved {
+        super::catalog::remove_image(media_dir, &path);
+        return error_response(500, &e.to_string());
+    }
+    if let Some(old_path) = old {
+        if old_path.starts_with("settings/") && old_path != path {
+            super::catalog::remove_image(media_dir, &old_path);
+        }
+    }
+    json_response(200, json!({ "data": settings_map(conn) }))
+}
+
+pub(super) fn settings_logo_delete(
+    media_dir: &std::path::Path,
+    conn: &Connection,
+    user: &AuthUser,
+) -> ApiResponse {
+    if let Some(e) = require_settings_manage(user) {
+        return e;
+    }
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'shop_logo'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(old_path) = old {
+        if old_path.starts_with("settings/") {
+            super::catalog::remove_image(media_dir, &old_path);
+        }
+    }
+    if let Err(e) = conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('shop_logo', '')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        [],
+    ) {
         return error_response(500, &e.to_string());
     }
     json_response(200, json!({ "data": settings_map(conn) }))
@@ -1112,5 +1212,121 @@ mod tests {
         );
         assert_eq!(status, 422);
         assert_eq!(non_scalar["message"], "တန်ဖိုး မမှန်ပါ: phone");
+    }
+
+    fn multipart_image(filename: &str, content_type: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+        let boundary = "XBOUNDARY123";
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"logo\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                filename, content_type
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+        (format!("multipart/form-data; boundary={}", boundary), body)
+    }
+
+    #[test]
+    fn shop_logo_upload_serve_and_delete_roundtrip() {
+        let app = TestApp::new();
+        let (status, receipt) = app.status("GET", "/settings/receipt", json!({}));
+        assert_eq!(status, 200);
+        assert!(receipt["data"]["shop_logo"].is_null());
+        assert!(receipt["data"]["shop_logo_url"].is_null());
+
+        let png1: &[u8] = b"\x89PNG\r\n\x1a\nfirst-logo-bytes";
+        let (ct, body) = multipart_image("logo.png", "image/png", png1);
+        let bearer = format!("Bearer {}", app.token);
+        let resp = dispatch(
+            &app.state,
+            "POST",
+            "/api/v1/settings/logo",
+            &ct,
+            Some(&bearer),
+            &body,
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+        let v: Value = serde_json::from_slice(&resp.body).unwrap();
+        let first_path = v["data"]["shop_logo"].as_str().unwrap().to_string();
+        assert!(first_path.starts_with("settings/"));
+        assert_eq!(
+            v["data"]["shop_logo_url"].as_str().unwrap(),
+            format!("/storage/{}", first_path)
+        );
+        let first_disk = app.state.media_dir.join(&first_path);
+        assert!(first_disk.exists());
+
+        let resp = dispatch(
+            &app.state,
+            "GET",
+            &format!("/storage/{}", first_path),
+            "application/json",
+            None,
+            &[],
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, png1);
+
+        let (status, receipt) = app.status("GET", "/settings/receipt", json!({}));
+        assert_eq!(status, 200);
+        assert_eq!(receipt["data"]["shop_logo"], first_path.as_str());
+
+        let png2: &[u8] = b"\x89PNG\r\n\x1a\nsecond-logo-bytes";
+        let (ct2, body2) = multipart_image("logo2.png", "image/png", png2);
+        let resp2 = dispatch(
+            &app.state,
+            "POST",
+            "/api/v1/settings/logo",
+            &ct2,
+            Some(&bearer),
+            &body2,
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(resp2.status, 200);
+        let v2: Value = serde_json::from_slice(&resp2.body).unwrap();
+        let second_path = v2["data"]["shop_logo"].as_str().unwrap().to_string();
+        assert_ne!(second_path, first_path);
+        assert!(!first_disk.exists());
+        assert!(app.state.media_dir.join(&second_path).exists());
+
+        let (bad_ct, bad_body) = multipart_image("notes.txt", "text/plain", b"not an image");
+        let bad_resp = dispatch(
+            &app.state,
+            "POST",
+            "/api/v1/settings/logo",
+            &bad_ct,
+            Some(&bearer),
+            &bad_body,
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(bad_resp.status, 422);
+
+        let unauth = dispatch(
+            &app.state,
+            "POST",
+            "/api/v1/settings/logo",
+            &ct2,
+            None,
+            &body2,
+            "127.0.0.1",
+            "test",
+        );
+        assert_eq!(unauth.status, 401);
+
+        let (status, deleted) = app.status("DELETE", "/settings/logo", json!({}));
+        assert_eq!(status, 200);
+        assert!(deleted["data"]["shop_logo"].is_null());
+        assert!(deleted["data"]["shop_logo_url"].is_null());
+        assert!(!app.state.media_dir.join(&second_path).exists());
     }
 }

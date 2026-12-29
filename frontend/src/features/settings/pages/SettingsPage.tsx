@@ -33,7 +33,7 @@ import {
   type PrinterConfig,
   type PrinterConnectionType,
 } from '@/lib/printer'
-import { renderReceiptPngBase64 } from '@/lib/receipt'
+import { renderReceiptPngBase64, shopLogoUrl } from '@/lib/receipt'
 import { backupService, type BackupEntry } from '@/lib/backup'
 
 const themes: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
@@ -75,6 +75,9 @@ export function SettingsPage() {
     receipt_footer: '',
     allow_negative_stock: false,
   })
+  const [shopLogo, setShopLogo] = useState<{ path: string | null; url: string | null }>({ path: null, url: null })
+  const [logoBusy, setLogoBusy] = useState(false)
+  const logoInputRef = useRef<HTMLInputElement>(null)
   const [error, setError] = useState(false)
   const [saving, setSaving] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>(() => getTheme())
@@ -181,6 +184,7 @@ export function SettingsPage() {
         receipt_footer: d.receipt_footer ?? '',
         allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true,
       })
+      setShopLogo({ path: d.shop_logo ?? null, url: d.shop_logo_url ?? null })
     }).catch(() => undefined)
     void getPrinterConfig().then((cfg) => {
       setPrinter(cfg)
@@ -273,6 +277,42 @@ export function SettingsPage() {
     } finally { setPrintingTest(false) }
   }
 
+  const onUploadLogo = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error('Logo image must be 2MB or smaller (PNG, JPG, WebP).')
+      return
+    }
+    setLogoBusy(true)
+    try {
+      const fd = new FormData()
+      fd.append('logo', file)
+      const { data } = await api.post('/settings/logo', fd)
+      const d = data.data || {}
+      setShopLogo({ path: d.shop_logo ?? null, url: d.shop_logo_url ?? null })
+      toast.success('Shop logo uploaded')
+    } catch (err: unknown) {
+      const data = (err as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } })?.response?.data
+      toast.error(data?.errors?.logo?.[0] || data?.message || 'Logo upload failed')
+    } finally {
+      setLogoBusy(false)
+      if (logoInputRef.current) logoInputRef.current.value = ''
+    }
+  }
+
+  const onRemoveLogo = async () => {
+    setLogoBusy(true)
+    try {
+      const { data } = await api.delete('/settings/logo')
+      const d = data.data || {}
+      setShopLogo({ path: d.shop_logo ?? null, url: d.shop_logo_url ?? null })
+      toast.success('Shop logo removed')
+    } catch {
+      toast.error('Failed to remove shop logo')
+    } finally {
+      setLogoBusy(false)
+    }
+  }
+
   const onTestPrint = async () => {
     setPrintingTest(true)
     try {
@@ -281,6 +321,7 @@ export function SettingsPage() {
       const now = new Date().toISOString()
       const sample = {
         shopName: form.shop_name || 'Mini Mart POS',
+        logoUrl: shopLogoUrl({ shop_logo: shopLogo.path, shop_logo_url: shopLogo.url }) || null,
         shopAddress: form.address,
         shopPhone: form.phone,
         receiptFooter: printer.receiptFooter || form.receipt_footer,
@@ -372,6 +413,36 @@ export function SettingsPage() {
               <div className="space-y-2"><Label>ဆိုင်လိပ်စာ</Label><Input value={form.address} onChange={(e) => set('address', e.target.value)} /></div>
             </div>
             <div className="space-y-2"><Label>ဘောက်ချာအောက်စာသား</Label><Input value={form.receipt_footer} onChange={(e) => set('receipt_footer', e.target.value)} /></div>
+            <div className="space-y-2">
+              <Label>ဆိုင်လိုဂို / Shop Logo</Label>
+              <div className="flex flex-wrap items-center gap-4 rounded-md border p-3">
+                <div className="flex h-20 w-32 items-center justify-center rounded border bg-white p-1">
+                  {shopLogo.path ? (
+                    <img src={shopLogoUrl({ shop_logo: shopLogo.path, shop_logo_url: shopLogo.url })} alt="Shop logo" className="max-h-full max-w-full object-contain" />
+                  ) : (
+                    <span className="text-center text-[11px] text-muted-foreground">Default app icon</span>
+                  )}
+                </div>
+                <div className="space-y-2 text-xs text-muted-foreground">
+                  <p>PNG, JPG or WebP (max 2MB). Used when &quot;Print logo&quot; is enabled in Printer settings. If no custom logo is uploaded, the default app icon is printed.</p>
+                  <div className="flex gap-2">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) void onUploadLogo(f) }}
+                    />
+                    <Button type="button" variant="outline" size="sm" disabled={logoBusy} onClick={() => logoInputRef.current?.click()}>
+                      {logoBusy ? 'Processing...' : shopLogo.path ? 'Change Logo' : 'Upload Logo'}
+                    </Button>
+                    {shopLogo.path && (
+                      <Button type="button" variant="outline" size="sm" disabled={logoBusy} onClick={() => void onRemoveLogo()}>Remove</Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.allow_negative_stock} onChange={(e) => set('allow_negative_stock', e.target.checked)} />လက်ကျန်အနုတ်ပြဖွင့်ရန်</label>
             <div className="flex gap-2">
               <Button type="button" variant="outline" onClick={() => void api.get('/settings').then((r) => { const d = r.data.data || {}; setForm({ shop_name: d.shop_name ?? '', currency: d.currency ?? 'MMK', phone: d.phone ?? '', address: d.address ?? '', receipt_footer: d.receipt_footer ?? '', allow_negative_stock: d.allow_negative_stock === '1' || d.allow_negative_stock === true }) })}>မပြုလုပ်တော့ပါ</Button>
@@ -547,9 +618,9 @@ export function SettingsPage() {
               ['showStoreInfo', 'Show store info'],
               ['showCashier', 'Show cashier'],
               ['showCustomer', 'Show customer'],
-              ['printLogo', 'Print logo (when supported)'],
-              ['showBarcode', 'Show barcode (when supported)'],
-              ['showQr', 'Show QR (when supported)'],
+              ['printLogo', 'Print logo'],
+              ['showBarcode', 'Show barcode'],
+              ['showQr', 'Show QR'],
             ].map(([key, label]) => (
               <label key={key} className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={Boolean(printer[key as keyof PrinterConfig])} onChange={(e) => setP(key as keyof PrinterConfig, e.target.checked as never)} />
@@ -557,6 +628,40 @@ export function SettingsPage() {
               </label>
             ))}
           </div>
+          <div className={`space-y-2 rounded-md border p-3 ${printer.printLogo ? '' : 'opacity-60'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label>Logo size (% of paper width)</Label>
+              <div className="flex items-center gap-1">
+                <Input
+                  type="number"
+                  min={20}
+                  max={100}
+                  value={printer.logoWidthPercent}
+                  disabled={!printer.printLogo}
+                  onChange={(e) => setP('logoWidthPercent', Math.min(100, Math.max(20, Number(e.target.value) || 20)))}
+                  className="w-20"
+                />
+                <span className="text-sm text-muted-foreground">%</span>
+              </div>
+            </div>
+            <input
+              type="range"
+              min={20}
+              max={100}
+              step={5}
+              value={printer.logoWidthPercent}
+              disabled={!printer.printLogo}
+              onChange={(e) => setP('logoWidthPercent', Number(e.target.value))}
+              className="w-full accent-primary"
+              aria-label="Logo size percent"
+            />
+            <p className="text-xs text-muted-foreground">
+              From 20% (small) to 100% (full paper width). 50% = half of paper width; logo keeps its proportions.
+            </p>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Barcode and QR encode the invoice number. Logo uses the shop logo from General settings (or the default app icon). Customer line is hidden for walk-in sales. Save Printer Settings to apply to new sales, Browser Print, and reprints, then use &quot;Test Print (Formatted Receipt)&quot; to preview.
+          </p>
 
           <div className="space-y-2">
             <Label>Receipt footer override</Label>

@@ -156,7 +156,7 @@ class PosSaleTest extends TestCase
             ],
         ])->assertCreated()
             ->assertJsonPath('grand_total', 2000)
-            ->assertJsonPath('paid_amount', 2000)
+            ->assertJsonPath('paid_amount', 2100)
             ->assertJsonPath('due_amount', 0)
             ->assertJsonPath('change_amount', 100)
             ->assertJsonPath('payment_status', 'paid');
@@ -164,6 +164,40 @@ class PosSaleTest extends TestCase
         $this->assertSame(2000, (int) Payment::query()->where('sale_id', $response->json('id'))->sum('amount'));
         $this->assertDatabaseHas('payments', ['sale_id' => $response->json('id'), 'method' => 'cash', 'amount' => 1200, 'type' => 'sale']);
         $this->assertDatabaseHas('payments', ['sale_id' => $response->json('id'), 'method' => 'card', 'amount' => 800, 'type' => 'sale']);
+    }
+
+    public function test_pos_single_payment_overpay_records_tendered_amount_and_change(): void
+    {
+        $user = User::factory()->create();
+        $category = Category::create(['name' => 'အခြားအခို', 'slug' => 'other-drinks', 'created_by' => $user->id, 'updated_by' => $user->id]);
+        $brand = Brand::create(['name' => 'အခြားအမှတ်တံဆိပ်', 'slug' => 'other-brand', 'created_by' => $user->id, 'updated_by' => $user->id]);
+        $unit = Unit::create(['name' => 'ခု', 'base_value' => 1, 'created_by' => $user->id, 'updated_by' => $user->id]);
+        $product = Product::create([
+            'category_id' => $category->id,
+            'brand_id' => $brand->id,
+            'unit_id' => $unit->id,
+            'name' => 'မန်ကျည်းသီးနှပ်',
+            'sku' => 'SKU-OVER-1',
+            'selling_price' => 500,
+            'purchase_price' => 300,
+            'stock' => 10,
+            'is_active' => true,
+            'created_by' => $user->id,
+            'updated_by' => $user->id,
+        ]);
+
+        $response = $this->actingAs($user)->postJson('/api/v1/sales', [
+            'payment_method' => 'cash',
+            'paid_amount' => 1000,
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ])->assertCreated()
+            ->assertJsonPath('grand_total', 500)
+            ->assertJsonPath('paid_amount', 1000)
+            ->assertJsonPath('change_amount', 500)
+            ->assertJsonPath('due_amount', 0)
+            ->assertJsonPath('payment_status', 'paid');
+
+        $this->assertSame(500, (int) Payment::query()->where('sale_id', $response->json('id'))->sum('amount'));
     }
 
     public function test_pos_split_payments_can_leave_credit_due_for_customer(): void

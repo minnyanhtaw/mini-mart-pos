@@ -169,7 +169,7 @@ class SaleController extends Controller
                 'subtotal' => $subtotal,
                 'discount_amount' => $saleDiscount,
                 'grand_total' => $grandTotal,
-                'paid_amount' => $appliedPayment,
+                'paid_amount' => $paidAmount,
                 'due_amount' => $dueAmount,
                 'change_amount' => $changeAmount,
                 'payment_status' => $dueAmount > 0 ? 'due' : 'paid',

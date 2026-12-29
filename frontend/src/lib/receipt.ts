@@ -1,3 +1,7 @@
+import JsBarcode from 'jsbarcode'
+import QRCode from 'qrcode'
+import fallbackLogoAsset from '@/assets/apple-touch-icon.png'
+import { resolveImageUrl } from './api'
 import type { PrinterConfig } from './printer'
 
 export type ReceiptLineItem = {
@@ -17,6 +21,7 @@ export type ReceiptData = {
   shopName?: string | null
   shopAddress?: string | null
   shopPhone?: string | null
+  logoUrl?: string | null
   receiptFooter?: string | null
   invoiceNo: string
   createdAt: string
@@ -36,6 +41,166 @@ export type ReceiptData = {
 }
 
 const money = (n: number | string) => Number(n || 0).toLocaleString()
+
+export function tenderedPaidAmount(sale: {
+  paid_amount?: unknown
+  grand_total?: unknown
+  change_amount?: unknown
+}): number {
+  const paid = Number(sale.paid_amount ?? 0)
+  const grand = Number(sale.grand_total ?? 0)
+  const change = Number(sale.change_amount ?? 0)
+  if (change > 0 && paid <= grand) return paid + change
+  return paid
+}
+
+export function logoSizePercent(logoWidthPercent?: number | null): number {
+  const raw = Number(logoWidthPercent)
+  if (!Number.isFinite(raw) || raw <= 0) return 50
+  return Math.min(100, Math.max(20, raw))
+}
+
+export function shopLogoUrl(shop: unknown): string {
+  const s = (shop ?? {}) as Record<string, unknown>
+  const full = s.shop_logo_url ?? s.shopLogoUrl
+  if (typeof full === 'string' && /^https?:\/\//i.test(full)) return full
+  const candidate =
+    (typeof full === 'string' && full.startsWith('/') ? full : '') ||
+    (typeof s.shop_logo === 'string' ? s.shop_logo : '') ||
+    (typeof s.shopLogo === 'string' ? s.shopLogo : '')
+  if (!candidate) return ''
+  if (/^https?:\/\//i.test(candidate)) return candidate
+  const cleaned = candidate.replace(/^\/+/, '').replace(/^storage\//, '')
+  return resolveImageUrl(cleaned)
+}
+
+export function defaultReceiptLogoUrl(): string {
+  if (typeof window === 'undefined') return fallbackLogoAsset
+  try {
+    return new URL(fallbackLogoAsset, window.location.href).href
+  } catch {
+    return fallbackLogoAsset
+  }
+}
+
+function loadImageSrc(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('Failed to load image'))
+    img.src = src
+  })
+}
+
+async function fetchImageBlob(src: string): Promise<HTMLImageElement> {
+  const res = await fetch(src, { mode: 'cors' })
+  if (!res.ok) throw new Error(`Logo fetch failed (${res.status})`)
+  const blob = await res.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    return await loadImageSrc(objectUrl)
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+async function loadLogoImage(logoUrl?: string | null): Promise<HTMLImageElement | null> {
+  const candidates = [
+    ...(logoUrl && logoUrl.trim() ? [logoUrl.trim()] : []),
+    defaultReceiptLogoUrl(),
+  ]
+  for (const url of candidates) {
+    try {
+      return url.startsWith('data:') ? await loadImageSrc(url) : await fetchImageBlob(url)
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+export async function renderLogoDataUrl(
+  logoUrl?: string | null,
+  maxWidth = 260,
+  maxHeight = 120,
+): Promise<string | null> {
+  try {
+    const img = await loadLogoImage(logoUrl)
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null
+    const scale = Math.min(1, maxWidth / img.naturalWidth, maxHeight / img.naturalHeight)
+    const w = Math.max(1, Math.round(img.naturalWidth * scale))
+    const h = Math.max(1, Math.round(img.naturalHeight * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(img, 0, 0, w, h)
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
+  }
+}
+
+function renderBarcodeCanvas(value: string, maxWidth: number): HTMLCanvasElement | null {
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  try {
+    const raw = document.createElement('canvas')
+    JsBarcode(raw, text, {
+      format: 'CODE128',
+      displayValue: true,
+      font: 'monospace',
+      fontSize: 18,
+      textMargin: 4,
+      height: 44,
+      margin: 6,
+      lineColor: '#000000',
+      background: '#ffffff',
+    })
+    const w = Math.max(1, Math.min(raw.width, maxWidth))
+    const h = Math.max(1, Math.round((raw.height * w) / raw.width))
+    const out = document.createElement('canvas')
+    out.width = w
+    out.height = h
+    const ctx = out.getContext('2d')
+    if (!ctx) return raw
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(raw, 0, 0, w, h)
+    return out
+  } catch {
+    return null
+  }
+}
+
+async function renderQrCanvas(value: string, size: number): Promise<HTMLCanvasElement | null> {
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  try {
+    const canvas = document.createElement('canvas')
+    await QRCode.toCanvas(canvas, text, {
+      width: size,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#ffffff' },
+    })
+    return canvas
+  } catch {
+    return null
+  }
+}
+
+export function renderBarcodeDataUrl(value: string, maxWidth: number): string | null {
+  return renderBarcodeCanvas(value, maxWidth)?.toDataURL('image/png') ?? null
+}
+
+export async function renderQrDataUrl(value: string, size: number): Promise<string | null> {
+  return (await renderQrCanvas(value, size))?.toDataURL('image/png') ?? null
+}
 
 export function buildReceiptTextLines(data: ReceiptData, config: PrinterConfig): string[] {
   const lines: string[] = []
@@ -150,6 +315,7 @@ export async function renderReceiptPngBase64(data: ReceiptData, config: PrinterC
   type Row =
     | { kind: 'text'; text: string; font: string; align: 'left' | 'center' | 'right'; lh: number }
     | { kind: 'pair'; left: string; right: string; font: string; lh: number }
+    | { kind: 'image'; img: HTMLCanvasElement; lh: number; padTop: number; smooth: boolean }
     | { kind: 'hr'; lh: number }
     | { kind: 'gap'; lh: number }
   const rows: Row[] = []
@@ -167,6 +333,29 @@ export async function renderReceiptPngBase64(data: ReceiptData, config: PrinterC
   }
   const hr = () => rows.push({ kind: 'hr', lh: 18 })
   const gap = (px = 8) => rows.push({ kind: 'gap', lh: px })
+  const pushImage = (img: HTMLCanvasElement, padTop = 4, padBottom = 8, smooth = false) => {
+    rows.push({ kind: 'image', img, lh: padTop + img.height + padBottom, padTop, smooth })
+  }
+
+  if (config.printLogo) {
+    const logoImg = await loadLogoImage(data.logoUrl)
+    if (logoImg && logoImg.naturalWidth && logoImg.naturalHeight) {
+      const maxSide = Math.max(1, Math.round((contentWidth * logoSizePercent(config.logoWidthPercent)) / 100))
+      const scale = Math.min(maxSide / logoImg.naturalWidth, maxSide / logoImg.naturalHeight)
+      const w = Math.max(1, Math.round(logoImg.naturalWidth * scale))
+      const h = Math.max(1, Math.round(logoImg.naturalHeight * scale))
+      const lc = document.createElement('canvas')
+      lc.width = w
+      lc.height = h
+      const lctx = lc.getContext('2d')
+      if (lctx) {
+        lctx.fillStyle = '#ffffff'
+        lctx.fillRect(0, 0, w, h)
+        lctx.drawImage(logoImg, 0, 0, w, h)
+        pushImage(lc, 2, 8, true)
+      }
+    }
+  }
 
   if (config.showStoreInfo) {
     if (data.shopName) pushWrapped(data.shopName, bold, 'center', 34)
@@ -202,10 +391,18 @@ export async function renderReceiptPngBase64(data: ReceiptData, config: PrinterC
     pushPair('ငွေပေးချေနည်း', data.payments[0].method, small, smallLineHeight)
   }
   if (data.note) { gap(4); pushWrapped(`မှတ်ချက်: ${data.note}`, small, 'left', smallLineHeight) }
+  if (config.showBarcode) {
+    const bcCanvas = renderBarcodeCanvas(data.invoiceNo, contentWidth)
+    if (bcCanvas) pushImage(bcCanvas, 8, 6, false)
+  }
+  if (config.showQr) {
+    const qrCanvas = await renderQrCanvas(data.invoiceNo, Math.min(180, contentWidth))
+    if (qrCanvas) pushImage(qrCanvas, 6, 8, false)
+  }
   const footer = (config.receiptFooter || data.receiptFooter || '').trim()
   if (footer) { gap(4); pushWrapped(footer, small, 'center', smallLineHeight) }
   gap(6)
-  pushWrapped('ကျေးဇူးတင်ပါသည်', smallBold, 'center', smallLineHeight)
+  pushWrapped('ဝယ်ယူအားပေးမှုအတွက် ကျေးဇူးတင်ပါသည်', smallBold, 'center', smallLineHeight)
   gap(16)
 
   const totalHeight = rows.reduce((sum, r) => sum + r.lh, 0) + margin * 2
@@ -232,6 +429,16 @@ export async function renderReceiptPngBase64(data: ReceiptData, config: PrinterC
       ctx.lineTo(width - margin, yy)
       ctx.stroke()
       ctx.setLineDash([])
+      y += row.lh
+      continue
+    }
+    if (row.kind === 'image') {
+      const dx = Math.round((width - row.img.width) / 2)
+      const dy = y + row.padTop
+      ctx.save()
+      ctx.imageSmoothingEnabled = row.smooth
+      ctx.drawImage(row.img, dx, dy, row.img.width, row.img.height)
+      ctx.restore()
       y += row.lh
       continue
     }
@@ -271,6 +478,7 @@ export function receiptDataFromSale(sale: any, shop: any): ReceiptData {
     shopName: shop?.shop_name ?? shop?.shopName,
     shopAddress: shop?.address ?? shop?.shop_address,
     shopPhone: shop?.phone ?? shop?.shop_phone,
+    logoUrl: shopLogoUrl(shop) || null,
     receiptFooter: shop?.receipt_footer ?? shop?.receiptFooter,
     invoiceNo: sale.invoice_no ?? String(sale.id ?? ''),
     createdAt: sale.created_at ?? new Date().toISOString(),
@@ -287,7 +495,7 @@ export function receiptDataFromSale(sale: any, shop: any): ReceiptData {
     subtotal: sale.subtotal ?? 0,
     discountAmount: sale.discount_amount ?? 0,
     grandTotal: sale.grand_total ?? 0,
-    paidAmount: sale.paid_amount ?? 0,
+    paidAmount: tenderedPaidAmount(sale),
     dueAmount: sale.due_amount ?? 0,
     changeAmount: sale.change_amount ?? 0,
     payments: salePayments.map((p: any) => ({ method: p.method ?? 'cash', amount: p.amount ?? 0 })),

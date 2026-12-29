@@ -1000,9 +1000,19 @@ fn json_object_array(data: &Map<String, Value>, key: &str) -> Vec<Map<String, Va
 }
 
 fn save_image(media_dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, ApiResponse> {
+    save_image_in(media_dir, "products", "image", filename, bytes)
+}
+
+pub(super) fn save_image_in(
+    media_dir: &Path,
+    subdir: &str,
+    field: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<String, ApiResponse> {
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(validation_error(
-            "image",
+            field,
             "The image may not be greater than 2048 kilobytes.",
         ));
     }
@@ -1023,12 +1033,7 @@ fn save_image(media_dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, 
             .as_str()
         {
             "png" | "jpg" | "jpeg" | "gif" | "webp" => "",
-            _ => {
-                return Err(validation_error(
-                    "image",
-                    "The image field must be an image.",
-                ))
-            }
+            _ => return Err(validation_error(field, "The image field must be an image.")),
         }
     };
     let fallback_ext = filename
@@ -1045,14 +1050,14 @@ fn save_image(media_dir: &Path, filename: &str, bytes: &[u8]) -> Result<String, 
     } else {
         ext
     };
-    let target_dir = media_dir.join("products");
+    let target_dir = media_dir.join(subdir);
     fs::create_dir_all(&target_dir).map_err(|e| error_response(500, &e.to_string()))?;
     let name = format!("{}.{}", random_token(24), ext);
     fs::write(target_dir.join(&name), bytes).map_err(|e| error_response(500, &e.to_string()))?;
-    Ok(format!("products/{}", name))
+    Ok(format!("{}/{}", subdir, name))
 }
 
-fn remove_image(media_dir: &Path, image_path: &str) {
+pub(super) fn remove_image(media_dir: &Path, image_path: &str) {
     if image_path.contains("..") || image_path.starts_with('/') || image_path.contains('\\') {
         return;
     }

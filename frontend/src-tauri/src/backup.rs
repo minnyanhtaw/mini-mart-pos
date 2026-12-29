@@ -443,6 +443,7 @@ fn merge_printer_config(
             code_page: staged_config.code_page,
             copies: staged_config.copies,
             print_logo: staged_config.print_logo,
+            logo_width_percent: staged_config.logo_width_percent,
             show_store_info: staged_config.show_store_info,
             show_cashier: staged_config.show_cashier,
             show_customer: staged_config.show_customer,

@@ -43,5 +43,7 @@ Route::prefix('v1')->group(function () {
         Route::get('/settings/receipt', [SettingsController::class, 'receipt']);
         Route::get('/settings', [SettingsController::class, 'index']);
         Route::put('/settings', [SettingsController::class, 'update']);
+        Route::post('/settings/logo', [SettingsController::class, 'uploadLogo']);
+        Route::delete('/settings/logo', [SettingsController::class, 'deleteLogo']);
     });
 });

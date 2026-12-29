@@ -305,4 +305,8 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         );
         CREATE INDEX IF NOT EXISTS customer_credit_ledgers_customer_created_at_index ON customer_credit_ledgers (customer_id, created_at);",
     ),
+    (
+        "20261229000001_add_sale_type_to_sales",
+        "ALTER TABLE sales ADD COLUMN sale_type TEXT NOT NULL DEFAULT 'retail';",
+    ),
 ];
