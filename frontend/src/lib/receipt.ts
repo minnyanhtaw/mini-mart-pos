@@ -519,17 +519,26 @@ export type BatchVoucher = {
 
 const batchMoney = (n: number | string) => Number(n || 0).toLocaleString()
 
-export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promise<string> {
+export type RenderedBatchVoucher = {
+  base64: string
+  width: number
+  height: number
+}
+
+export async function renderBatchVoucherPngBase64(
+  voucher: BatchVoucher,
+  paperWidthMm: 58 | 80 = 80,
+): Promise<RenderedBatchVoucher> {
   if (document.fonts?.ready) {
     try { await document.fonts.ready } catch { /* ignore */ }
   }
-  const width = 384
-  const margin = 12
+  const width = paperWidthMm === 58 ? 384 : 576
+  const margin = paperWidthMm === 58 ? 12 : 20
   const contentWidth = width - margin * 2
-  const lineHeight = 24
+  const lineHeight = paperWidthMm === 58 ? 24 : 28
   const fontFamily = '"Pyidaungsu", "Noto Sans Myanmar", "Myanmar Text", system-ui, sans-serif'
-  const regular = `400 18px ${fontFamily}`
-  const bold = `700 20px ${fontFamily}`
+  const regular = `400 ${paperWidthMm === 58 ? 18 : 23}px ${fontFamily}`
+  const bold = `700 ${paperWidthMm === 58 ? 20 : 26}px ${fontFamily}`
 
   const measureCanvas = document.createElement('canvas')
   measureCanvas.width = width
@@ -554,10 +563,10 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
     rows.push({ kind: 'pair', left: leftLines[0] || '', right, font, lh })
     for (let i = 1; i < leftLines.length; i++) rows.push({ kind: 'text', text: leftLines[i], font, align: 'left', lh })
   }
-  const hr = () => rows.push({ kind: 'hr', lh: 16 })
+  const hr = () => rows.push({ kind: 'hr', lh: paperWidthMm === 58 ? 16 : 18 })
   const gap = (px = 6) => rows.push({ kind: 'gap', lh: px })
 
-  pushWrapped(voucher.invoiceNo, bold, 'center', 24)
+  pushWrapped(voucher.invoiceNo, bold, 'center', paperWidthMm === 58 ? 24 : 30)
   pushPair('အချိန်', new Date(voucher.createdAt).toLocaleString(), regular, lineHeight)
   if (voucher.cashierName) pushPair('ရောင်းသူ', voucher.cashierName, regular, lineHeight)
   if (voucher.customerName) pushPair('ဝယ်သူ', voucher.customerName, regular, lineHeight)
@@ -579,7 +588,7 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
   if (Number(voucher.changeAmount ?? 0) > 0) {
     pushPair('ပြန်အမ်းငွေ', batchMoney(voucher.changeAmount ?? 0), regular, lineHeight)
   }
-  pushPair('စုစုပေါင်း', batchMoney(voucher.grandTotal ?? 0), bold, 30)
+  pushPair('စုစုပေါင်း', batchMoney(voucher.grandTotal ?? 0), bold, paperWidthMm === 58 ? 30 : 36)
   gap(4)
 
   const totalHeight = rows.reduce((sum, r) => sum + r.lh, 0) + margin * 2
@@ -623,5 +632,54 @@ export async function renderBatchVoucherPngBase64(voucher: BatchVoucher): Promis
   const dataUrl = canvas.toDataURL('image/png')
   const base64 = dataUrl.split(',')[1]
   if (!base64) throw new Error('Failed to render batch voucher image')
-  return base64
+  return { base64, width: canvas.width, height: canvas.height }
+}
+
+export async function combineVoucherPngBase64(
+  parts: RenderedBatchVoucher[],
+  paperWidthMm: 58 | 80,
+  gapPx = paperWidthMm === 58 ? 12 : 16,
+): Promise<RenderedBatchVoucher> {
+  if (parts.length === 0) throw new Error('No vouchers to combine')
+  const width = paperWidthMm === 58 ? 384 : 576
+  const margin = paperWidthMm === 58 ? 12 : 20
+  const images: HTMLImageElement[] = []
+  for (const part of parts) {
+    const src = part.base64.startsWith('data:') ? part.base64 : `data:image/png;base64,${part.base64}`
+    images.push(await loadImageSrc(src))
+  }
+
+  const totalHeight = parts.reduce((sum, p) => sum + p.height, 0) + Math.max(0, parts.length - 1) * gapPx
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = Math.ceil(totalHeight)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas not supported')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+  let y = 0
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]
+    const img = images[i]
+    ctx.drawImage(img, 0, y, width, part.height)
+    y += part.height
+    if (i < parts.length - 1) {
+      const yy = Math.round(y + gapPx / 2)
+      ctx.strokeStyle = '#000'
+      ctx.lineWidth = 1
+      ctx.setLineDash([4, 4])
+      ctx.beginPath()
+      ctx.moveTo(margin, yy)
+      ctx.lineTo(width - margin, yy)
+      ctx.stroke()
+      ctx.setLineDash([])
+      y += gapPx
+    }
+  }
+
+  const dataUrl = canvas.toDataURL('image/png')
+  const base64 = dataUrl.split(',')[1]
+  if (!base64) throw new Error('Failed to combine batch voucher images')
+  return { base64, width: canvas.width, height: canvas.height }
 }
