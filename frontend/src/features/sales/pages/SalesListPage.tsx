@@ -15,8 +15,9 @@ import { SortableHead } from '@/components/common/SortableHead'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { useSales, paymentStatusLabel, type Sale } from '../hooks/useSales'
 import { useTableRowKeyboard } from '@/hooks/useTableRowKeyboard'
-import { getPrinterConfig, isNativePrinting, printReceiptJob } from '@/lib/printer'
-import { renderBatchVoucherPngBase64 } from '@/lib/receipt'
+import { getPrinterConfig, isAndroidPrinting, isNativePrinting, printReceiptJob } from '@/lib/printer'
+import { combineVoucherPngBase64, renderBatchVoucherPngBase64, type RenderedBatchVoucher } from '@/lib/receipt'
+import { batchSeparatorGapPx, buildBatchPrintHtml, localBusinessDate, planBatchPrintGroups } from '../lib/batch-print'
 
 const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
 
@@ -30,8 +31,9 @@ export function SalesListPage() {
   const [printing, setPrinting] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [failedIds, setFailedIds] = useState<number[]>([])
+  const [cutEach, setCutEach] = useState(false)
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localBusinessDate()
 
   const loadTodaySales = async () => {
     setBatchLoading(true)
@@ -58,68 +60,60 @@ export function SalesListPage() {
   const printBatch = async (ids: number[]) => {
     setPrinting(true)
     setFailedIds([])
-    const toPrint = ids.length ? batchSales.filter((s) => ids.includes(s.id)) : batchSales
-    const config = await getPrinterConfig()
-    let okCount = 0
-    let failCount = 0
-    const failed: number[] = []
-    setProgress({ done: 0, total: toPrint.length })
-    const webImages: string[] = []
-    for (let i = 0; i < toPrint.length; i++) {
-      const sale = toPrint[i]
-      try {
-        const { data } = await api.get(`/sales/${sale.id}`)
-        const items = (data.items ?? []).map((item: any) => ({
-          name: item.product?.name ?? 'ပစ္စည်း',
-          quantity: item.quantity ?? 0,
-          unitPrice: item.unit_price ?? 0,
-          lineTotal: item.line_total ?? 0,
-        }))
-        const voucher: { invoiceNo: string; createdAt: string; cashierName?: string | null; customerName?: string | null; items: typeof items; discountAmount?: number | string; grandTotal: number | string; payments: Array<{ method: string; amount: number | string }>; changeAmount?: number | string; dueAmount?: number | string } = {
-          invoiceNo: data.invoice_no ?? String(sale.id),
-          createdAt: data.created_at ?? new Date().toISOString(),
-          cashierName: data.user?.name ?? null,
-          customerName: data.customer?.name ?? null,
-          items,
-          discountAmount: data.discount_amount ?? 0,
-          grandTotal: data.grand_total ?? 0,
-          payments: (data.payments ?? []).map((p: any) => ({ method: p.method ?? 'cash', amount: p.amount ?? 0 })),
-          changeAmount: data.change_amount ?? 0,
-          dueAmount: data.due_amount ?? 0,
+    try {
+      const toPrint = ids.length ? batchSales.filter((s) => ids.includes(s.id)) : batchSales
+      const config = await getPrinterConfig()
+      const native = isNativePrinting()
+      setProgress({ done: 0, total: toPrint.length })
+
+      const vouchers: Array<{ id: number; image: RenderedBatchVoucher }> = []
+      const failedSet = new Set<number>()
+      for (let i = 0; i < toPrint.length; i++) {
+        const sale = toPrint[i]
+        try {
+          const { data } = await api.get(`/sales/${sale.id}`)
+          const items = (data.items ?? []).map((item: any) => ({
+            name: item.product?.name ?? 'ပစ္စည်း',
+            quantity: item.quantity ?? 0,
+            unitPrice: item.unit_price ?? 0,
+            lineTotal: item.line_total ?? 0,
+          }))
+          const image = await renderBatchVoucherPngBase64({
+            invoiceNo: data.invoice_no ?? String(sale.id),
+            createdAt: data.created_at ?? new Date().toISOString(),
+            cashierName: data.user?.name ?? null,
+            customerName: data.customer?.name ?? null,
+            items,
+            discountAmount: data.discount_amount ?? 0,
+            grandTotal: data.grand_total ?? 0,
+            payments: (data.payments ?? []).map((p: any) => ({ method: p.method ?? 'cash', amount: p.amount ?? 0 })),
+            changeAmount: data.change_amount ?? 0,
+            dueAmount: data.due_amount ?? 0,
+          }, config.paperWidthMm)
+          vouchers.push({ id: sale.id, image })
+        } catch {
+          failedSet.add(sale.id)
         }
-        const rasterBase64 = await renderBatchVoucherPngBase64(voucher)
-        if (!isNativePrinting()) {
-          webImages.push(rasterBase64)
-          okCount++
-        } else {
-          const result = await printReceiptJob({ rasterBase64, cut: true, feedLines: 3, copies: config.copies, jobId: `sale-${sale.id}` })
-          if (result.ok) okCount++
-          else { failCount++; failed.push(sale.id) }
-        }
-      } catch (e) {
-        failCount++
-        failed.push(sale.id)
+        setProgress({ done: i + 1, total: toPrint.length })
       }
-      setProgress({ done: i + 1, total: toPrint.length })
-    }
-    if (!isNativePrinting() && webImages.length > 0) {
-      const iframe = document.createElement('iframe')
-      iframe.style.position = 'absolute'
-      iframe.style.top = '-10000px'
-      iframe.style.left = '-10000px'
-      iframe.style.width = '600px'
-      iframe.style.height = '800px'
-      iframe.style.border = '0'
-      document.body.appendChild(iframe)
-      try {
-        const doc = iframe.contentDocument || iframe.contentWindow?.document
-        if (doc) {
-          doc.write('<html><head><title>Print Vouchers</title><style>@media print{body{margin:0}}body{font-family:sans-serif}img{display:block;width:100%;max-width:600px;margin:0 auto;margin-bottom:6px;page-break-after:auto}</style></head><body>')
-          for (const img of webImages) doc.write(`<img src="data:image/png;base64,${img}" />`)
-          doc.write('</body></html>')
-          doc.close()
-          const win = iframe.contentWindow
-          if (win) {
+
+      if (!native) {
+        if (vouchers.length > 0) {
+          const iframe = document.createElement('iframe')
+          iframe.style.position = 'absolute'
+          iframe.style.top = '-10000px'
+          iframe.style.left = '-10000px'
+          iframe.style.width = `${config.paperWidthMm}mm`
+          iframe.style.height = '800px'
+          iframe.style.border = '0'
+          document.body.appendChild(iframe)
+          try {
+            const doc = iframe.contentDocument || iframe.contentWindow?.document
+            const win = iframe.contentWindow
+            if (!doc || !win) throw new Error('Print frame unavailable')
+            doc.open()
+            doc.write(buildBatchPrintHtml(vouchers.map((v) => v.image.base64), config.paperWidthMm))
+            doc.close()
             const imgs = Array.from(doc.images)
             const loaded = imgs.length === 0
               ? Promise.resolve()
@@ -127,25 +121,56 @@ export function SalesListPage() {
             await loaded
             win.focus()
             win.print()
-            okCount = webImages.length
-          } else {
-            failCount += webImages.length
-            okCount = 0
+          } catch {
+            for (const v of vouchers) failedSet.add(v.id)
+          } finally {
+            document.body.removeChild(iframe)
           }
-        } else {
-          failCount += webImages.length
-          okCount = 0
         }
-      } catch (e) {
-        failCount += webImages.length
-        okCount = 0
-      } finally {
-        document.body.removeChild(iframe)
+      } else {
+        const gapPx = batchSeparatorGapPx(config.paperWidthMm)
+        const groups = planBatchPrintGroups(vouchers.map((v) => v.image.height), { cutEach, gapPx })
+        const runId = Date.now()
+        const androidRepeats = isAndroidPrinting() ? Math.min(5, Math.max(1, config.copies)) : 1
+
+        for (let g = 0; g < groups.length; g++) {
+          const groupItems = groups[g].map((idx) => vouchers[idx])
+          const isLastGroup = g === groups.length - 1
+          const shouldCut = cutEach || isLastGroup
+          try {
+            const combined = groupItems.length === 1
+              ? groupItems[0].image
+              : await combineVoucherPngBase64(groupItems.map((v) => v.image), config.paperWidthMm, gapPx)
+            const feedLines = !shouldCut ? 0 : cutEach ? 1 : 3
+            const copies = isAndroidPrinting() ? 1 : config.copies
+            const jobBaseId = `batch-${runId}-g${g}-${groupItems.map((v) => v.id).join('-')}`
+            for (let c = 0; c < androidRepeats; c++) {
+              const result = await printReceiptJob({
+                rasterBase64: combined.base64,
+                cut: shouldCut,
+                feedLines,
+                copies,
+                jobId: androidRepeats > 1 ? `${jobBaseId}-c${c}` : jobBaseId,
+              })
+              if (!result.ok) throw new Error(result.message || 'Print failed')
+            }
+          } catch {
+            for (const item of groupItems) failedSet.add(item.id)
+          }
+          setProgress({ done: toPrint.length, total: toPrint.length })
+        }
       }
+
+      const failed = toPrint.filter((s) => failedSet.has(s.id)).map((s) => s.id)
+      const failCount = failed.length
+      const okCount = toPrint.length - failCount
+      setFailedIds(failed)
+      toast.success(`Printed ${okCount} of ${toPrint.length}${failCount ? ` · ${failCount} failed` : ''}`)
+    } catch (err: any) {
+      toast.error(err?.message || 'Printing failed')
+    } finally {
+      setPrinting(false)
     }
-    setFailedIds(failed)
-    toast.success(`Printed ${okCount} of ${toPrint.length}${failCount ? ` · ${failCount} failed` : ''}`)
-    setPrinting(false)
   }
 
   const onDelete = async () => {
@@ -226,6 +251,13 @@ export function SalesListPage() {
             <p>Printer: {printing ? 'Printing...' : 'Configured printer'}</p>
             {printing && <p>Printing {progress.done} of {progress.total}</p>}
             {failedIds.length > 0 && <p className="text-destructive">Failed: {failedIds.length}</p>}
+            <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+              <input type="checkbox" checked={cutEach} onChange={(e) => setCutEach(e.target.checked)} disabled={printing} className="size-4 accent-primary" />
+              <span>Cut paper after each voucher</span>
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {cutEach ? 'Prints and cuts each voucher separately with a small feed.' : 'Prints vouchers continuously with a small separator and cuts once at the end.'}
+            </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setBatchOpen(false)} disabled={printing}>Cancel</Button>
