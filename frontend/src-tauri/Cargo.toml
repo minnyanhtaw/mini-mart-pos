@@ -1,6 +1,6 @@
 [package]
 name = "mini-mart-pos"
-version = "0.1.0"
+version = "1.2.0"
 description = "Mini Mart POS"
 authors = ["Mini Mart"]
 edition = "2021"
