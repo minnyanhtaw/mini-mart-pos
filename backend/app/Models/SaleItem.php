@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Casts\DecimalCost;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -11,7 +12,7 @@ class SaleItem extends Model
 
     protected function casts(): array
     {
-        return ['quantity' => 'integer', 'unit_price' => 'integer', 'cost_price' => 'integer', 'discount_amount' => 'integer', 'line_total' => 'integer'];
+        return ['quantity' => 'integer', 'unit_price' => 'integer', 'cost_price' => DecimalCost::class, 'discount_amount' => 'integer', 'line_total' => 'integer'];
     }
 
     public function sale(): BelongsTo

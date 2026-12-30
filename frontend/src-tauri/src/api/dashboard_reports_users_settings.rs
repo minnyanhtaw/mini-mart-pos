@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use rusqlite::{params, Connection};
+use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
+
+use crate::money;
 
 use super::catalog::{query_json_rows, query_json_rows_bool, sql_param};
 use super::{
@@ -60,15 +64,28 @@ fn sum_i64(conn: &Connection, sql: &str, params: &[Value]) -> i64 {
     }
 }
 
+fn sum_today_profit(conn: &Connection) -> Decimal {
+    query_json_rows(
+        conn,
+        "SELECT si.cost_price, si.unit_price, si.quantity, si.discount_amount
+         FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         WHERE date(s.created_at) = date('now') AND s.status = 'completed'
+         ORDER BY si.id",
+        &[],
+    )
+    .into_iter()
+    .fold(Decimal::ZERO, |acc, row| {
+        let unit_price = Decimal::from(row["unit_price"].as_i64().unwrap_or(0));
+        let cost = money::decimal_from_value(&row["cost_price"]).unwrap_or(Decimal::ZERO);
+        let quantity = Decimal::from(row["quantity"].as_i64().unwrap_or(0));
+        let discount = Decimal::from(row["discount_amount"].as_i64().unwrap_or(0));
+        acc + (unit_price - cost) * quantity - discount
+    })
+}
+
 fn dashboard_index(conn: &Connection) -> ApiResponse {
     let today_sales = sum_i64(conn, "SELECT COALESCE(SUM(grand_total),0) FROM sales WHERE date(created_at) = date('now') AND status = 'completed'", &[]);
-    let today_profit = sum_i64(
-        conn,
-        "SELECT COALESCE(SUM((si.unit_price - si.cost_price) * si.quantity - si.discount_amount), 0)
-         FROM sale_items si JOIN sales s ON s.id = si.sale_id
-         WHERE date(s.created_at) = date('now') AND s.status = 'completed'",
-        &[],
-    );
+    let today_profit = money::money(sum_today_profit(conn));
     let total_revenue = sum_i64(
         conn,
         "SELECT COALESCE(SUM(grand_total),0) FROM sales WHERE status = 'completed'",
@@ -227,14 +244,34 @@ fn reports_summary(conn: &Connection, query: &HashMap<String, String>) -> ApiRes
         params![from, to],
         |r| r.get(0),
     ).unwrap_or(0);
-    let cogs = sum_i64(
+    let cogs_dec = query_json_rows(
         conn,
-        "SELECT COALESCE(SUM(si.cost_price * si.quantity),0)
+        "SELECT si.cost_price, si.quantity
          FROM sale_items si JOIN sales s ON s.id = si.sale_id
-         WHERE s.status = 'completed' AND date(s.created_at) BETWEEN ?1 AND ?2",
+         WHERE s.status = 'completed' AND date(s.created_at) BETWEEN ?1 AND ?2
+         ORDER BY si.id",
         &range_params,
+    )
+    .into_iter()
+    .fold(Decimal::ZERO, |acc, row| {
+        let cost = money::decimal_from_value(&row["cost_price"]).unwrap_or(Decimal::ZERO);
+        acc + cost * Decimal::from(row["quantity"].as_i64().unwrap_or(0))
+    });
+    let cogs_str = money::money(cogs_dec);
+    let gross_profit =
+        money::money(Decimal::from(sales_total) - Decimal::from_str(&cogs_str).unwrap_or(cogs_dec));
+    let inventory_value_str = money::money(
+        query_json_rows(
+            conn,
+            "SELECT purchase_price, stock FROM products ORDER BY id",
+            &[],
+        )
+        .into_iter()
+        .fold(Decimal::ZERO, |acc, row| {
+            let price = money::decimal_from_value(&row["purchase_price"]).unwrap_or(Decimal::ZERO);
+            acc + price * Decimal::from(row["stock"].as_i64().unwrap_or(0))
+        }),
     );
-    let gross_profit = sales_total - cogs;
     let average_sale = if sale_count > 0 {
         (sales_total + sale_count / 2) / sale_count
     } else {
@@ -297,6 +334,8 @@ fn reports_summary(conn: &Connection, query: &HashMap<String, String>) -> ApiRes
     .into_iter()
     .map(|mut row| {
         if let Some(obj) = row.as_object_mut() {
+            let pp = money::cost_json(obj.get("purchase_price").unwrap_or(&Value::Null));
+            obj.insert("purchase_price".into(), pp);
             let unit_name = obj.remove("unit_name");
             let uid = obj.get("unit_id").cloned().unwrap_or(Value::Null);
             obj.insert(
@@ -331,8 +370,9 @@ fn reports_summary(conn: &Connection, query: &HashMap<String, String>) -> ApiRes
             "to": to,
             "sales_total": sales_total,
             "total_discount": total_discount,
-            "cogs": cogs,
+            "cogs": cogs_str,
             "gross_profit": gross_profit,
+            "inventory_value": inventory_value_str,
             "sale_count": sale_count,
             "average_sale": average_sale,
             "payment_breakdown": payment_breakdown,
@@ -1041,7 +1081,12 @@ mod tests {
             dashboard["best_selling"][0]["product"]["name"],
             product["name"]
         );
-        assert!(dashboard["stats"]["today_profit"].as_i64().unwrap() > 0);
+        let today_profit = dashboard["stats"]["today_profit"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap();
+        assert!(today_profit > rust_decimal::Decimal::ZERO);
 
         {
             let conn = app.state.conn.lock().unwrap();
@@ -1053,10 +1098,21 @@ mod tests {
         assert_eq!(report["sales_total"], price * 2);
         assert_eq!(report["sale_count"], 1);
         assert_eq!(report["average_sale"], price * 2);
+        let cogs_dec = report["cogs"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap();
+        let gross_dec = report["gross_profit"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap();
         assert_eq!(
-            report["gross_profit"],
-            report["sales_total"].as_i64().unwrap() - report["cogs"].as_i64().unwrap()
+            gross_dec,
+            rust_decimal::Decimal::from(report["sales_total"].as_i64().unwrap()) - cogs_dec
         );
+        assert!(report["inventory_value"].is_string());
         assert_eq!(report["payment_breakdown"]["cash"], price * 2);
         assert_eq!(report["daily_sales"][0]["total"], price * 2);
         assert_eq!(report["top_products"][0]["qty"], 2);

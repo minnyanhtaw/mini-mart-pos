@@ -34,7 +34,7 @@ class ProductUnitsTest extends TestCase
             ->assertJsonCount(1, 'product_units')
             ->assertJsonPath('product_units.0.unit_id', $pack->id)
             ->assertJsonPath('product_units.0.conversion_factor', 12)
-            ->assertJsonPath('product_units.0.purchase_price', 1100);
+            ->assertJsonPath('product_units.0.purchase_price', '1100');
 
         $this->assertDatabaseHas('product_units', [
             'product_id' => $response->json('id'),
@@ -328,11 +328,11 @@ class ProductUnitsTest extends TestCase
         ]);
 
         $created->assertCreated()
-            ->assertJsonPath('purchase_price', 96)
+            ->assertJsonPath('purchase_price', '95.8333333333')
             ->assertJsonPath('stock', 36);
         $this->assertDatabaseHas('products', [
             'id' => $created->json('id'),
-            'purchase_price' => 96,
+            'purchase_price' => '95.8333333333',
             'stock' => 36,
         ]);
         $this->assertDatabaseHas('stock_movements', [
@@ -340,7 +340,7 @@ class ProductUnitsTest extends TestCase
             'unit_id' => $pack->id,
             'type' => 'opening',
             'quantity' => 36,
-            'unit_cost' => 96,
+            'unit_cost' => '95.8333333333',
             'note' => 'Opening stock (3 အထုပ် × 12 = 36 ပုလင်း)',
         ]);
     }
@@ -365,7 +365,7 @@ class ProductUnitsTest extends TestCase
                 ['unit_id' => $box->id, 'conversion_factor' => 10, 'selling_price' => 10500, 'barcode' => 'BOX-1'],
             ],
         ])->assertCreated()
-            ->assertJsonPath('purchase_price', 50)
+            ->assertJsonPath('purchase_price', '50')
             ->assertJsonPath('stock', 240);
 
         $this->assertDatabaseHas('stock_movements', [
@@ -421,7 +421,7 @@ class ProductUnitsTest extends TestCase
         ]);
 
         $created->assertCreated()
-            ->assertJsonPath('purchase_price', 90)
+            ->assertJsonPath('purchase_price', '90')
             ->assertJsonPath('stock', 24);
         $this->assertDatabaseHas('stock_movements', [
             'product_id' => $created->json('id'),
@@ -466,7 +466,7 @@ class ProductUnitsTest extends TestCase
         ]);
 
         $created->assertCreated()
-            ->assertJsonPath('purchase_price', 50)
+            ->assertJsonPath('purchase_price', '50')
             ->assertJsonPath('stock', 10);
         $this->assertDatabaseHas('stock_movements', [
             'product_id' => $created->json('id'),
@@ -662,13 +662,13 @@ class ProductUnitsTest extends TestCase
             'type' => 'in',
             'quantity' => 2,
             'unit_cost' => 600,
-        ])->assertCreated()->assertJsonPath('quantity', 20)->assertJsonPath('unit_cost', 60);
+        ])->assertCreated()->assertJsonPath('quantity', 20)->assertJsonPath('unit_cost', '60');
 
         $this->actingAs($user)->postJson('/api/v1/inventory/adjustments', [
             'product_id' => $product->id,
             'unit_id' => $card->id,
             'type' => 'in',
             'quantity' => 1,
-        ])->assertCreated()->assertJsonPath('quantity', 10)->assertJsonPath('unit_cost', 60);
+        ])->assertCreated()->assertJsonPath('quantity', 10)->assertJsonPath('unit_cost', '60');
     }
 }

@@ -8,12 +8,13 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { SearchableSelect } from '@/components/ui/searchable-select'
 import { api, productImageUrl } from '@/lib/api'
+import { divideCostByInt, formatMmk, multiplyCostByInt } from '@/lib/money'
 import { isProductFormBarcodeField } from '@/lib/product-form-keys'
 import { compressImage } from '@/lib/imageCompress'
 import { BarcodeScannerDialog } from '@/features/pos/components/BarcodeScannerDialog'
 import { stockBreakdown, type Product } from '../hooks/useProducts'
 type Values = any
-type UnitRow = { key: string; unit_id: string; conversion_factor: string; selling_price: string; wholesale_price: string; barcode: string }
+type UnitRow = { key: string; unit_id: string; conversion_factor: string; selling_price: string; wholesale_price: string; purchase_price: string; barcode: string }
 
 function initialUnitRows(initial?: Partial<Product>): UnitRow[] {
   return (initial?.product_units ?? []).map((pu, i) => ({
@@ -22,6 +23,7 @@ function initialUnitRows(initial?: Partial<Product>): UnitRow[] {
     conversion_factor: String(pu.conversion_factor ?? 1),
     selling_price: String(pu.selling_price ?? ''),
     wholesale_price: String(pu.wholesale_price ?? ''),
+    purchase_price: pu.purchase_price != null ? String(pu.purchase_price) : '',
     barcode: initial?.barcodes?.find((b) => b.unit_id === pu.unit_id)?.barcode ?? '',
   }))
 }
@@ -53,14 +55,7 @@ function defaultStockUnit(rows: UnitRow[], baseUnitId: string): string {
   return bestId
 }
 
-function roundBaseCost(packCost: string, conversion: string): string {
-  const cost = Number(packCost || 0)
-  const factor = Number(conversion)
-  if (!Number.isFinite(cost) || !Number.isInteger(factor) || factor < 1) return '0'
-  return String(Math.floor(cost / factor + 0.5))
-}
-
-const money = (n: string | number) => `${Number(n || 0).toLocaleString()} ကျပ်`
+const money = (n: string | number | null | undefined) => `${formatMmk(n)} ကျပ်`
 
 function BarcodeInputField({ value, onChange, onScan, ariaLabel }: { value: string; onChange: (v: string) => void; onScan: () => void; ariaLabel: string }) {
   return (
@@ -128,7 +123,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
   const conversion = isBaseStockUnit ? 1 : (cumulativeRowFactors(unitRows).get(stockUnitId) ?? 1)
   const stockUnitName = stockOptions.find((o) => o.value === stockUnitId)?.label ?? baseName
   const baseStock = stockQty === '' ? 0 : Math.floor(Number(stockQty) * conversion)
-  const calculatedBaseCost = roundBaseCost(stockCost, String(conversion || 1))
+  const calculatedBaseCost = divideCostByInt(stockCost, conversion || 1)
   const effectiveBaseCost = overrideBaseCost ? (manualBaseCost === '' ? '0' : manualBaseCost) : calculatedBaseCost
   const minStockUnit = stockOptions.some((o) => o.value === minStockUnitId) ? minStockUnitId : form.unit_id
   const minStockConversion = minStockUnit === form.unit_id ? 1 : (cumulativeRowFactors(unitRows).get(minStockUnit) ?? 1)
@@ -214,6 +209,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
               conversion_factor: Number(u.conversion_factor),
               selling_price: u.selling_price === '' ? null : Number(u.selling_price),
               wholesale_price: u.wholesale_price === '' ? null : Number(u.wholesale_price),
+              purchase_price: u.purchase_price.trim() === '' ? null : u.purchase_price.trim(),
               barcode: u.barcode.trim() || null,
             }))
           const payload: Values = {
@@ -223,11 +219,11 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
             selling_price: Number(form.selling_price),
             wholesale_price: Number(form.wholesale_price),
             stock: initial ? Number(initial.stock ?? 0) : baseStock,
-            purchase_price: initial ? Number(initial.purchase_price ?? 0) : Number(effectiveBaseCost),
+            purchase_price: initial ? String(initial.purchase_price ?? '0') : effectiveBaseCost.trim(),
             min_stock: minStockBase,
             ...(initial ? {} : {
               restock_unit_id: stockUnitId.startsWith('new:') ? stockUnitId.trim() : Number(stockUnitId),
-              ...(stockCost === '' ? {} : { restock_cost: Number(stockCost) }),
+              ...(stockCost.trim() === '' ? {} : { restock_cost: stockCost.trim() }),
               ...(stockQty === '' ? {} : { restock_quantity: Number(stockQty) }),
               base_cost_overridden: overrideBaseCost,
             }),
@@ -282,7 +278,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                 <Label>အပိုရောင်းယူနစ်များ (ရွေးချယ်စရာ)</Label>
                 <p className="text-xs text-muted-foreground">ပြောင်းလဲနှုန်းကို အရင်ယူနစ်ကို အခြေခံ၍ သတ်မှတ်ပါ (ဥပမာ ပုလင်း → ဖာကတ် ၁၂ → ကတ် ၁၀ = ၁၂၀ ပုလင်း)။ လက်လီ/လက်ကားဈေး၊ ဘားကုဒ်လည်း သတ်မှတ်နိုင်ပါသည်</p>
               </div>
-              <Button type="button" variant="outline" size="sm" onClick={() => setUnitRows((rows) => [...rows, { key: crypto.randomUUID(), unit_id: '', conversion_factor: '', selling_price: '', wholesale_price: '', barcode: '' }])}>+ ယူနစ်ထည့်ပါ</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setUnitRows((rows) => [...rows, { key: crypto.randomUUID(), unit_id: '', conversion_factor: '', selling_price: '', wholesale_price: '', purchase_price: '', barcode: '' }])}>+ ယူနစ်ထည့်ပါ</Button>
             </div>
               {unitRows.map((row, index) => {
                 const used = unitRows.filter((r) => r.key !== row.key).map((r) => r.unit_id)
@@ -293,7 +289,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                 const cumulative = cumulativeRowFactors(unitRows).get(row.unit_id) ?? 0
                 const step = Number(row.conversion_factor)
                 return (
-                  <div key={row.key} className="grid gap-2 rounded border p-2 sm:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto] sm:items-end">
+                  <div key={row.key} className="grid gap-2 rounded border p-2 sm:grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_auto] sm:items-end">
                     <div className="space-y-1"><Label>ယူနစ် {index + 1}</Label><SearchableSelect value={row.unit_id} onChange={(v) => updateRow(row.key, 'unit_id', v)} placeholder="ရွေးချယ်ပါ သို့မဟုတ် အသစ်ရိုက်ပါ" searchable allowCreate onDelete={deleteUnit} options={[{ value: '', label: 'ရွေးချယ်ပါ' }, ...options]} /></div>
                     <div className="space-y-1">
                       <Label>ပြောင်းလဲနှုန်း ({previousName})</Label>
@@ -302,6 +298,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                     </div>
                     <div className="space-y-1"><Label>လက်လီဈေး (ယူနစ်)</Label><NumberInput min="0" placeholder="အခြေခံဈေး" value={row.selling_price} onValueChange={(v) => updateRow(row.key, 'selling_price', v)} /></div>
                     <div className="space-y-1"><Label>လက်ကားဈေး (ယူနစ်)</Label><NumberInput min="0" placeholder="မသတ်မှတ်ပါ" value={row.wholesale_price} onValueChange={(v) => updateRow(row.key, 'wholesale_price', v)} /></div>
+                    <div className="space-y-1"><Label>ဝယ်ဈေး (ယူနစ်)</Label><NumberInput allowDecimal min="0" placeholder="အလိုအလျောက်" value={row.purchase_price} onValueChange={(v) => updateRow(row.key, 'purchase_price', v)} /></div>
                     <div className="space-y-1"><Label>ဘားကုဒ် (ယူနစ်)</Label><BarcodeInputField value={row.barcode} ariaLabel={`ဘားကုဒ် (ယူနစ် ${index + 1})`} onChange={(v) => updateRow(row.key, 'barcode', v)} onScan={() => setScanTarget(row.key)} /></div>
                     <Button type="button" variant="ghost" size="sm" onClick={() => setUnitRows((rows) => rows.filter((r) => r.key !== row.key))}>ဖယ်ရှား</Button>
                   </div>
@@ -322,7 +319,19 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
           <div className="space-y-3 rounded-md border p-3">
             <Label>စတင်လက်ကျန် (Opening Stock)</Label>
             {initial ? (
-              <p className="text-xs text-muted-foreground">လက်ရှိ: {stockBreakdown(initial as Product, Number(initial.stock ?? 0))} · လက်ကျန်နှင့် မှတ်တမ်းကို လက်ကျန်ပြင်ဆင်ရန် မှသာ ပြင်ဆင်ပါ</p>
+              <div className="space-y-2 text-sm">
+                <p className="text-xs text-muted-foreground">လက်ရှိ: {stockBreakdown(initial as Product, Number(initial.stock ?? 0))} · လက်ကျန်နှင့် မှတ်တမ်းကို လက်ကျန်ပြင်ဆင်ရန် မှသာ ပြင်ဆင်ပါ</p>
+                <div className="space-y-1 rounded bg-muted/50 px-3 py-2">
+                  <p>လက်ရှိ အခြေခံ ဝယ်ဈေး: <strong title={String(initial.purchase_price ?? '0')}>{money(String(initial.purchase_price ?? '0'))}</strong>{initial.unit?.name ? ` / ၁ ${initial.unit.name}` : ''}</p>
+                  {unitRows.filter((r) => r.unit_id && r.unit_id !== form.unit_id).map((row) => {
+                    const factor = cumulativeRowFactors(unitRows).get(row.unit_id) ?? 1
+                    const pu = initial.product_units?.find((x) => String(x.unit_id) === row.unit_id)
+                    const cost = row.purchase_price.trim() !== '' ? row.purchase_price : multiplyCostByInt(String(initial.purchase_price ?? '0'), factor)
+                    const name = pu?.unit?.name ?? unitNameOf(row.unit_id)
+                    return <p key={row.key} className="text-muted-foreground">လက်ရှိ {name} ဝယ်ဈေး: <strong className="text-foreground">{money(cost)}</strong> / ၁ {name}</p>
+                  })}
+                </div>
+              </div>
             ) : (
               <>
                 <p className="text-xs text-muted-foreground">ဝယ်ယူသည့် ယူနစ်ဖြင့် အရေအတွက်နှင့် ဝယ်ဈေး ထည့်ပါ။ {baseName} အဖြစ် ပြောင်း၍ သိမ်းပါမည်။</p>
@@ -344,7 +353,7 @@ export function ProductForm({ initial, title, submitLabel, loading, onCancel, on
                 </div>
                 <div className="space-y-1 rounded bg-muted/50 px-3 py-2 text-sm">
                   <p>စုစုပေါင်း လက်ကျန် ({baseName}): <strong>{baseStock} {baseName}</strong>{!isBaseStockUnit && stockQty !== '' ? ` = ${stockQty} ${stockUnitName} × ${conversion || 1} ${baseName}` : ''}</p>
-                  <p>အခြေခံ ဝယ်ဈေး ({baseName}): <strong>{money(effectiveBaseCost)}</strong>{!isBaseStockUnit ? ` = ${money(stockCost || 0)} / ၁ ${stockUnitName} ÷ ${conversion || 1} ${baseName}` : ''}{overrideBaseCost ? ' (ကိုယ်တိုင် သတ်မှတ်)' : ''}</p>
+                  <p>အခြေခံ ဝယ်ဈေး ({baseName}): <strong title={effectiveBaseCost}>{money(effectiveBaseCost)}</strong>{!isBaseStockUnit ? ` = ${money(stockCost || '0')} / ၁ ${stockUnitName} ÷ ${conversion || 1} ${baseName}` : ''}{overrideBaseCost ? ' (ကိုယ်တိုင် သတ်မှတ်)' : ''}</p>
                 </div>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={overrideBaseCost} onChange={(e) => { setOverrideBaseCost(e.target.checked); if (e.target.checked) setManualBaseCost(calculatedBaseCost) }} />အခြေခံ ဝယ်ဈေးကို ကိုယ်တိုင် သတ်မှတ်မည်</label>
                 {overrideBaseCost && (

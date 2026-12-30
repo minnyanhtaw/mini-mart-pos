@@ -19,6 +19,8 @@ use crate::diagnostics;
 mod catalog;
 mod customers_inventory;
 mod dashboard_reports_users_settings;
+#[cfg(test)]
+mod purchase_cost_parity_tests;
 mod sales;
 
 const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;

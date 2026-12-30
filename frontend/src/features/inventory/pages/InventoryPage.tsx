@@ -14,11 +14,12 @@ import { ListToolbar } from '@/components/common/ListToolbar'
 import { PaginationBar } from '@/components/common/PaginationBar'
 import { SortableHead } from '@/components/common/SortableHead'
 import { SearchableSelect } from '@/components/ui/searchable-select'
-import { conversionForUnit, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
+import { conversionForUnit, cumulativeConversions, stockBreakdown, type Product } from '@/features/products/hooks/useProducts'
 import { useInventory } from '../hooks/useInventory'
 import { StockAdjustForm } from '../components/StockAdjustForm'
+import { formatMmk, multiplyCostByInt } from '@/lib/money'
 
-const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
+const money = (n: string | number | null | undefined) => formatMmk(n) + ' ကျပ်'
 
 type PriceForm = {
   selling_price: string
@@ -41,6 +42,15 @@ const validPrice = (value: string, required = false) =>
   (value.trim() === '' && !required) || (value.trim() !== '' && Number.isInteger(Number(value)) && Number(value) >= 0)
 
 const toIntOrNull = (value: string) => value.trim() === '' ? null : Number(value)
+
+const unitPurchaseCosts = (p: Product) => cumulativeConversions(p)
+  .filter((u) => u.factor > 1)
+  .map((u) => {
+    const row = p.product_units?.find((x) => x.unit_id === u.unit_id)
+    const cost = row?.purchase_price != null ? String(row.purchase_price) : multiplyCostByInt(String(p.purchase_price ?? '0'), u.factor)
+    return `၁ ${row?.unit?.name ?? ''} = ${money(cost)}`
+  })
+  .join(' · ')
 
 export function InventoryPage() {
   const { items, categories, loading, search, setSearch, stockStatus, setStockStatus, categoryId, setCategoryId, sort, dir, toggleSort, setPage, meta, load } = useInventory()
@@ -135,6 +145,12 @@ export function InventoryPage() {
               toast.error(err.response?.data?.message || 'ရောင်းဈေး ပြောင်း၍မရပါ')
             }).finally(() => setSavingPrice(false))
           }} noValidate>
+            {pricePrompt && (
+              <div className="space-y-1 rounded-md bg-muted/50 px-3 py-2 text-sm">
+                <p>လက်ရှိ ဝယ်ဈေး: <strong>{money(pricePrompt.purchase_price)}</strong>{pricePrompt.unit?.name ? ` / ၁ ${pricePrompt.unit.name}` : ''}</p>
+                {unitPurchaseCosts(pricePrompt) && <p className="text-xs text-muted-foreground">{unitPurchaseCosts(pricePrompt)}</p>}
+              </div>
+            )}
             <div className="space-y-2">
               <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-[1fr_1fr_1fr] sm:items-end">
                 <div className="text-sm font-medium">ယူနစ်</div>
@@ -206,7 +222,10 @@ export function InventoryPage() {
                       </span>
                     </td>
                     <td className="py-2 pr-3">{Number(p.min_stock).toLocaleString()} {p.unit?.name ?? ''}</td>
-                    <td className="py-2 pr-3">{money(p.purchase_price)}{p.unit?.name ? ` / ၁ ${p.unit.name}` : ''}</td>
+                    <td className="py-2 pr-3">
+                      <div>{money(p.purchase_price)}{p.unit?.name ? ` / ၁ ${p.unit.name}` : ''}</div>
+                      {unitPurchaseCosts(p) && <div className="text-xs text-muted-foreground">{unitPurchaseCosts(p)}</div>}
+                    </td>
                     <td className="py-2 text-right">
                       <Button size="sm" variant="outline" onClick={() => openAdjust(p.id)}><SlidersHorizontal className="mr-1 size-3.5" />ပြင်မည်</Button>
                     </td>

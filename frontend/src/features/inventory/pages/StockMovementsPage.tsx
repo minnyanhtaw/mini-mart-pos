@@ -3,9 +3,28 @@ import { PageBreadcrumb } from '@/components/common/PageBreadcrumb'
 import { PageHeader } from '@/components/common/PageHeader'
 import { PaginationBar } from '@/components/common/PaginationBar'
 import { SearchableSelect } from '@/components/ui/searchable-select'
-import { movementTypeLabel, useStockMovements } from '../hooks/useStockMovements'
+import { movementTypeLabel, useStockMovements, type StockMovement } from '../hooks/useStockMovements'
+import { movementCostText, movementQuantityText } from '../lib/movement-display'
 
-const money = (n: string | number) => Number(n).toLocaleString() + ' ကျပ်'
+function MovementQuantity({ m }: { m: StockMovement }) {
+  const text = movementQuantityText(m)
+  return (
+    <td className={`py-2 pr-3 font-medium ${text.negative ? 'text-destructive' : 'text-primary'}`}>
+      <div>{text.primary}</div>
+      {text.secondary && <div className="text-xs font-normal text-muted-foreground">{text.secondary}</div>}
+    </td>
+  )
+}
+
+function MovementCost({ m }: { m: StockMovement }) {
+  const text = movementCostText(m)
+  return (
+    <td className="py-2 pr-3">
+      <div>{text.primary}</div>
+      {text.secondary && <div className="text-xs text-muted-foreground">{text.secondary}</div>}
+    </td>
+  )
+}
 
 export function StockMovementsPage() {
   const { items, loading, type, setType, setPage, meta } = useStockMovements()
@@ -26,7 +45,7 @@ export function StockMovementsPage() {
                 <th className="py-2 pr-3">ပစ္စည်း</th>
                 <th className="py-2 pr-3">လှုပ်ရှားမှု</th>
                 <th className="py-2 pr-3">အရေအတွက်</th>
-                <th className="py-2 pr-3">ကုန်ကျစရိတ်</th>
+                <th className="py-2 pr-3">ဝယ်ဈေး / ကုန်ကျစရိတ်</th>
                 <th className="py-2 pr-3">မှတ်ချက်</th>
                 <th className="py-2 pr-3">ပြုလုပ်သူ</th>
               </tr></thead>
@@ -37,8 +56,8 @@ export function StockMovementsPage() {
                     <td className="py-2 pr-3">{new Date(m.created_at).toLocaleString()}</td>
                     <td className="py-2 pr-3 font-medium">{m.product?.name ?? '-'}</td>
                     <td className="py-2 pr-3">{movementTypeLabel(m.type)}</td>
-                    <td className={`py-2 pr-3 font-medium ${Number(m.quantity) < 0 ? 'text-destructive' : 'text-primary'}`}>{Number(m.quantity) > 0 ? '+' : ''}{Number(m.quantity).toLocaleString()}</td>
-                    <td className="py-2 pr-3">{money(m.unit_cost)}</td>
+                    <MovementQuantity m={m} />
+                    <MovementCost m={m} />
                     <td className="py-2 pr-3">{m.note || '-'}</td>
                     <td className="py-2 pr-3">{m.user?.name || '-'}</td>
                   </tr>

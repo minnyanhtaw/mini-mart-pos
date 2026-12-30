@@ -47,8 +47,8 @@ class OperationsTest extends TestCase
         $this->actingAs($user)->getJson('/api/v1/reports/summary')
             ->assertOk()
             ->assertJsonPath('sales_total', 1000)
-            ->assertJsonPath('cogs', 600)
-            ->assertJsonPath('gross_profit', 400)
+            ->assertJsonPath('cogs', '600')
+            ->assertJsonPath('gross_profit', '400')
             ->assertJsonMissingPath('expenses_total')
             ->assertJsonPath('sale_count', 1);
     }

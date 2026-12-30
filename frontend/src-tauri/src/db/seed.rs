@@ -276,7 +276,7 @@ fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), St
                 def.name,
                 sku_from_barcode(def.barcode),
                 def.barcode,
-                def.purchase_price,
+                def.purchase_price.to_string(),
                 def.selling_price,
                 def.wholesale_price,
                 def.stock,
@@ -299,7 +299,7 @@ fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), St
                     product_id,
                     unit_id,
                     conversion_factor,
-                    purchase_price,
+                    purchase_price.to_string(),
                     selling_price,
                     wholesale_price
                 ],
@@ -307,10 +307,20 @@ fn seed_demo_catalog(tx: &rusqlite::Transaction, admin_id: i64) -> Result<(), St
             .map_err(|e| e.to_string())?;
         }
 
+        let seed_cost_str = def.purchase_price.to_string();
+        let seed_total_cost = crate::money::total_cost(def.stock, &seed_cost_str);
         tx.execute(
-            "INSERT INTO stock_movements (product_id, user_id, type, quantity, unit_cost, note)
-             VALUES (?1, ?2, 'opening', ?3, ?4, 'စတင်လက်ကျန်')",
-            params![product_id, admin_id, def.stock, def.purchase_price],
+            "INSERT INTO stock_movements (product_id, unit_id, user_id, type, quantity, unit_cost, conversion_factor, purchase_quantity, purchase_unit_cost, total_cost, note)
+             VALUES (?1, (SELECT unit_id FROM products WHERE id = ?1), ?2, 'opening', ?3, ?4, 1, ?5, ?6, ?7, 'စတင်လက်ကျန်')",
+            params![
+                product_id,
+                admin_id,
+                def.stock,
+                seed_cost_str,
+                def.stock,
+                seed_cost_str,
+                seed_total_cost
+            ],
         )
         .map_err(|e| e.to_string())?;
     }

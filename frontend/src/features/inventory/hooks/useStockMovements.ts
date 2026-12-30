@@ -6,12 +6,19 @@ export type StockMovement = {
   id: number
   product_id: number
   user_id?: number | null
+  unit_id?: number | null
   type: string
   quantity: string
-  unit_cost: string
+  unit_cost: string | null
+  conversion_factor?: number | null
+  entry_conversion?: number
+  purchase_unit_cost?: number | string | null
+  purchase_quantity?: number | string | null
+  total_cost?: string | null
   note?: string | null
   created_at: string
-  product?: { id: number; name: string; sku?: string | null } | null
+  product?: { id: number; name: string; sku?: string | null; unit_id?: number | null; purchase_price?: string | number | null; unit?: { id: number; name: string } | null } | null
+  unit?: { id: number; name: string } | null
   user?: { id: number; name: string } | null
 }
 
